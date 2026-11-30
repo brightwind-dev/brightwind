@@ -1,7 +1,7 @@
 import copy  
 import datetime  
 import warnings  
-from typing import Union  
+from typing import Any, Dict, List, Optional, Tuple, Union  
 
 import numpy as np  
 import pandas as pd
@@ -1828,20 +1828,20 @@ def offset_timestamps(data, offset, date_from=None, date_to=None, overwrite=Fals
             return df_copy.sort_index()
 
 
-def _date_from_sort_key(period):
+def _date_from_sort_key(period: Dict[str, Any]) -> pd.Timestamp:
     """Sort key for configuration periods by `date_from`, with no `date_from` sorted first."""
     date_from = period.get('date_from')
     return pd.Timestamp.min if date_from is None else pd.to_datetime(date_from)
 
 
-def _format_utc_offset(offset_hrs):
+def _format_utc_offset(offset_hrs: float) -> str:
     """Format an offset from UTC in hours as e.g. 'UTC+01:00', 'UTC-05:00' or 'UTC+05:30'."""
     sign = '-' if offset_hrs < 0 else '+'
     hours, minutes = divmod(int(round(abs(offset_hrs) * 60)), 60)
     return 'UTC{}{:02d}:{:02d}'.format(sign, hours, minutes)
 
 
-def _format_timestamps(timestamps, max_shown=10):
+def _format_timestamps(timestamps: pd.DatetimeIndex, max_shown: int = 10) -> str:
     """List timestamps as text, showing at most `max_shown` of them."""
     text = ', '.join(str(timestamp) for timestamp in timestamps[:max_shown])
     if len(timestamps) > max_shown:
@@ -1849,7 +1849,9 @@ def _format_timestamps(timestamps, max_shown=10):
     return text
 
 
-def get_logger_utc_offsets(measurement_station, logger_serial_numbers=None):
+def get_logger_utc_offsets(
+        measurement_station: MeasurementStation, logger_serial_numbers: Optional[List[str]] = None
+        ) -> List[Dict[str, Any]]:
     """
     Get the logger offset from UTC (`offset_from_utc_hrs`) over time from the logger main configs of a measurement
     station, with the period each offset applies to and the logger it comes from.
@@ -1940,7 +1942,7 @@ def get_logger_utc_offsets(measurement_station, logger_serial_numbers=None):
     return _logger_utc_offset_timeline(loggers, priority, warn_overlaps=logger_serial_numbers is None)
 
 
-def _logger_priority_by_coverage(loggers):
+def _logger_priority_by_coverage(loggers: Dict[Any, List[Dict[str, Any]]]) -> List[Any]:
     """
     Order the loggers by the total time their configs cover (longest first), then by their earliest `date_from`.
     An open ended config is taken to run from the earliest, or to the latest, date of all the configs.
@@ -1956,7 +1958,7 @@ def _logger_priority_by_coverage(loggers):
     earliest = min(dates) if dates else pd.Timestamp(0)
     latest = max(dates) if dates else pd.Timestamp(0)
 
-    def sort_key(serial_number):
+    def sort_key(serial_number: Any) -> Tuple[pd.Timedelta, pd.Timestamp, str]:
         configs = loggers[serial_number]
         starts = [earliest if config['date_from'] is None else pd.to_datetime(config['date_from'])
                   for config in configs]
@@ -1967,7 +1969,9 @@ def _logger_priority_by_coverage(loggers):
     return sorted(loggers, key=sort_key)
 
 
-def _logger_utc_offset_timeline(loggers, priority, warn_overlaps):
+def _logger_utc_offset_timeline(
+        loggers: Dict[Any, List[Dict[str, Any]]], priority: List[Any], warn_overlaps: bool
+        ) -> List[Dict[str, Any]]:
     """
     Combine the configs of several loggers into one timeline of offsets from UTC. The timeline is cut wherever a
     config starts or ends, and each piece takes the offset of the first logger in `priority` with a config covering
@@ -2030,7 +2034,10 @@ def _logger_utc_offset_timeline(loggers, priority, warn_overlaps):
             for piece in timeline]
 
 
-def _get_utc_offset_periods(utc_offsets, logger_serial_numbers=None):
+def _get_utc_offset_periods(
+        utc_offsets: Union[MeasurementStation, List[Dict[str, Any]], Dict[str, Any]],
+        logger_serial_numbers: Optional[List[str]] = None
+        ) -> List[Dict[str, Any]]:
     """
     Return the periods of logger offset from UTC given to `convert_timestamps_to_utc()`, validated and sorted by
     `date_from`.
@@ -2065,7 +2072,10 @@ def _get_utc_offset_periods(utc_offsets, logger_serial_numbers=None):
     return sorted(periods, key=_date_from_sort_key)
 
 
-def convert_timestamps_to_utc(data, utc_offsets, logger_serial_numbers=None, inplace=False):
+def convert_timestamps_to_utc(
+        data: Union[pd.DataFrame, pd.Series], utc_offsets: Union[MeasurementStation, List[Dict[str, Any]]],
+        logger_serial_numbers: Optional[List[str]] = None, inplace: bool = False
+        ) -> Union[pd.DataFrame, pd.Series]:
     """
     Convert the timestamps of logger data from logger time to UTC, using the logger offset from UTC of each period,
     e.g. `offset_from_utc_hrs` in the logger main configs of a measurement station.
@@ -2240,7 +2250,10 @@ def convert_timestamps_to_utc(data, utc_offsets, logger_serial_numbers=None, inp
     return data
 
 
-def _report_utc_offset_changes(timestamps, converted, periods_with_data):
+def _report_utc_offset_changes(
+        timestamps: pd.DatetimeIndex, converted: pd.DatetimeIndex,
+        periods_with_data: List[Tuple[float, np.ndarray]]
+        ) -> None:
     """
     Report any gap or overlap in the converted timestamps where the logger offset from UTC changes between
     consecutive periods. See `convert_timestamps_to_utc()`.
@@ -2528,7 +2541,9 @@ def _resolve_period_boundaries(df, wdirs_properties, current_index, name):
     return date_from, date_to
 
 
-def _resolve_period_date_to(date_to, last_timestamp, next_period=None):
+def _resolve_period_date_to(
+        date_to: Optional[str], last_timestamp: pd.Timestamp, next_period: Optional[Dict[str, Any]] = None
+        ) -> Optional[str]:
     """
     Return the end of a configuration period to use with the [date_from, date_to) convention, i.e. `date_to`
     exclusive, accepting a `date_to` that was given either as exclusive (equal to the next period's `date_from`) or
