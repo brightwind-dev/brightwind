@@ -1284,14 +1284,32 @@ def test_get_logger_utc_offsets_overlapping_loggers():
     # Logger 'A' covers two months at UTC+01:00, logger 'B' runs from February at UTC+00:00 and is still installed
     station = _station_with_logger_configs([('A', '2024-01-01T00:00:00', '2024-03-01T00:00:00', 1),
                                             ('B', '2024-02-01T00:00:00', None, 0)])
-    # by default the logger covering the longest time is used where they overlap, with a warning
-    with pytest.warns(UserWarning, match='from 2024-02-01 00:00:00 to 2024-03-01 00:00:00 \\(exclusive\\): logger A '
-                                         'at UTC\\+01:00, logger B at UTC\\+00:00; logger A used'):
-        periods = bw.get_logger_utc_offsets(station)
+    # by default the logger covering the longest time is used where they overlap, with a warning. With the data
+    # ending in June, B (no date_to) covers four months
+    with pytest.warns(UserWarning, match='from 2024-02-01 00:00:00 to 2024-03-01 00:00:00 \\(exclusive\\): logger B '
+                                         'at UTC\\+00:00, logger A at UTC\\+01:00; logger B used'):
+        periods = bw.get_logger_utc_offsets(station, data_end_date='2024-06-01T00:00:00')
     assert periods == [
+        {'logger_serial_number': 'A', 'date_from': '2024-01-01T00:00:00', 'date_to': '2024-02-01T00:00:00',
+         'offset_from_utc_hrs': 1.0},
+        {'logger_serial_number': 'B', 'date_from': '2024-02-01T00:00:00', 'date_to': None, 'offset_from_utc_hrs': 0.0}]
+    # with no data_end_date, B covers up to the present time
+    with pytest.warns(UserWarning, match='logger B used'):
+        assert bw.get_logger_utc_offsets(station) == periods
+
+    # with the data ending on 2024-02-10, B covers nine days, so A is used
+    periods_a_first = [
         {'logger_serial_number': 'A', 'date_from': '2024-01-01T00:00:00', 'date_to': '2024-03-01T00:00:00',
          'offset_from_utc_hrs': 1.0},
         {'logger_serial_number': 'B', 'date_from': '2024-03-01T00:00:00', 'date_to': None, 'offset_from_utc_hrs': 0.0}]
+    with pytest.warns(UserWarning, match='logger A used'):
+        assert bw.get_logger_utc_offsets(station, data_end_date=pd.Timestamp('2024-02-10')) == periods_a_first
+
+    # convert_timestamps_to_utc uses the last timestamp of the data as data_end_date
+    data = _utc_test_data('2024-02-09 22:00', '2024-02-10 00:00')
+    with pytest.warns(UserWarning, match='logger A used'):
+        data_utc = bw.convert_timestamps_to_utc(data, station)
+    assert data_utc.index[0] == pd.Timestamp('2024-02-09 21:00')
 
     # in the order of priority given, with no warning
     with warnings.catch_warnings():

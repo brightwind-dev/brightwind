@@ -1850,7 +1850,8 @@ def _format_timestamps(timestamps: pd.DatetimeIndex, max_shown: int = 10) -> str
 
 
 def get_logger_utc_offsets(
-        measurement_station: MeasurementStation, logger_serial_numbers: Optional[List[str]] = None
+        measurement_station: MeasurementStation, logger_serial_numbers: Optional[List[str]] = None,
+        data_end_date: Optional[Union[str, pd.Timestamp]] = None
         ) -> List[Dict[str, Any]]:
     """
     Get the logger offset from UTC (`offset_from_utc_hrs`) over time from the logger main configs of a measurement
@@ -1866,7 +1867,8 @@ def get_logger_utc_offsets(
     that period. A lower priority logger is used for the periods the higher priority loggers do not cover. The
     priority is the order of `logger_serial_numbers`. If `logger_serial_numbers` is not given, all the loggers are
     used, ordered by the total time their configs cover (longest first), then by their earliest `date_from`, and a
-    warning is raised for any period where loggers with different offsets from UTC overlap.
+    warning is raised for any period where loggers with different offsets from UTC overlap. For this ordering, a
+    config with no `date_to` is taken to run to `data_end_date`.
 
     Consecutive periods of the same logger and offset are merged. Configs with no offset on record are returned
     with an offset of `None`, so that periods with an unknown offset are not merged into the periods either side
@@ -1877,6 +1879,10 @@ def get_logger_utc_offsets(
     :param logger_serial_numbers:   (Optional) The serial numbers of the loggers to use, highest priority first.
                                     Only these loggers are used. Default is all the loggers of the station.
     :type logger_serial_numbers:    list[str]
+    :param data_end_date:           (Optional) The last timestamp of the measurement data. Only used to order the
+                                    loggers when `logger_serial_numbers` is not given, as the end of any config with
+                                    no `date_to`. Default is the present time.
+    :type data_end_date:            str or pd.Timestamp
     :return:                        One dict per period, sorted earliest to latest, with keys
                                     'logger_serial_number', 'date_from', 'date_to' (either date can be `None`, i.e.
                                     open ended; `date_to` is exclusive except for the last config of a logger, which
@@ -1896,6 +1902,10 @@ def get_logger_utc_offsets(
 
         # Use only the logger with serial number '1234567'
         bw.get_logger_utc_offsets(measurement_station, logger_serial_numbers=['1234567'])
+
+        # Order overlapping loggers with configs with no date_to taken to run to the end of the data
+        data = bw.load_csv(bw.demo_datasets.demo_data)
+        bw.get_logger_utc_offsets(measurement_station, data_end_date=data.index[-1])
 
     """
     if not isinstance(measurement_station, MeasurementStation):
@@ -1938,25 +1948,30 @@ def get_logger_utc_offsets(
                                   or pd.to_datetime(config['date_to']) > pd.to_datetime(config['date_from'])]
 
     if priority is None:
-        priority = _logger_priority_by_coverage(loggers)
+        priority = _logger_priority_by_coverage(loggers, data_end_date)
     return _logger_utc_offset_timeline(loggers, priority, warn_overlaps=logger_serial_numbers is None)
 
 
-def _logger_priority_by_coverage(loggers: Dict[Any, List[Dict[str, Any]]]) -> List[Any]:
+def _logger_priority_by_coverage(
+        loggers: Dict[Any, List[Dict[str, Any]]], data_end_date: Optional[Union[str, pd.Timestamp]] = None
+        ) -> List[Any]:
     """
     Order the loggers by the total time their configs cover (longest first), then by their earliest `date_from`.
-    An open ended config is taken to run from the earliest, or to the latest, date of all the configs.
+    A config with no `date_from` is taken to start at the earliest date of all the configs, and a config with no
+    `date_to` to run to `data_end_date`.
 
-    :param loggers: The configs of each logger, by serial number, each a dict with 'date_from', 'date_to' and
-                    'offset_from_utc_hrs'.
-    :type loggers:  dict
-    :return:        The serial numbers, highest priority first.
-    :rtype:         list
+    :param loggers:         The configs of each logger, by serial number, each a dict with 'date_from', 'date_to'
+                            and 'offset_from_utc_hrs'.
+    :type loggers:          dict
+    :param data_end_date:   The last timestamp of the measurement data. Default is the present time.
+    :type data_end_date:    str or pd.Timestamp
+    :return:                The serial numbers, highest priority first.
+    :rtype:                 list
     """
     dates = [pd.to_datetime(config[key]) for configs in loggers.values() for config in configs
              for key in ('date_from', 'date_to') if config[key] is not None]
     earliest = min(dates) if dates else pd.Timestamp(0)
-    latest = max(dates) if dates else pd.Timestamp(0)
+    latest = pd.Timestamp.now() if data_end_date is None else pd.to_datetime(data_end_date)
 
     def sort_key(serial_number: Any) -> Tuple[pd.Timedelta, pd.Timestamp, str]:
         configs = loggers[serial_number]
@@ -2036,14 +2051,15 @@ def _logger_utc_offset_timeline(
 
 def _get_utc_offset_periods(
         utc_offsets: Union[MeasurementStation, List[Dict[str, Any]], Dict[str, Any]],
-        logger_serial_numbers: Optional[List[str]] = None
+        logger_serial_numbers: Optional[List[str]] = None, data_end_date: Optional[pd.Timestamp] = None
         ) -> List[Dict[str, Any]]:
     """
     Return the periods of logger offset from UTC given to `convert_timestamps_to_utc()`, validated and sorted by
     `date_from`.
     """
     if isinstance(utc_offsets, MeasurementStation):
-        utc_offsets = get_logger_utc_offsets(utc_offsets, logger_serial_numbers=logger_serial_numbers)
+        utc_offsets = get_logger_utc_offsets(utc_offsets, logger_serial_numbers=logger_serial_numbers,
+                                             data_end_date=data_end_date)
     elif logger_serial_numbers is not None:
         raise TypeError("'logger_serial_numbers' can only be used when 'utc_offsets' is a bw.MeasurementStation.")
     elif isinstance(utc_offsets, dict):
@@ -2081,8 +2097,8 @@ def convert_timestamps_to_utc(
     e.g. `offset_from_utc_hrs` in the logger main configs of a measurement station.
 
     If the measurement station has more than one logger with configs covering the same period, the offset of the
-    logger with the highest priority is used, see `get_logger_utc_offsets()`. Use `logger_serial_numbers` to choose
-    the loggers and their priority.
+    logger with the highest priority is used, see `get_logger_utc_offsets()`, with the last timestamp of `data` as
+    the end of any config with no `date_to`. Use `logger_serial_numbers` to choose the loggers and their priority.
 
     The timestamps of each period are shifted by minus that period's offset, e.g. data logged at UTC+01:00 are
     shifted by -1 hour and data logged at UTC-05:00 are shifted by +5 hours. The shift of each timestamp is worked
@@ -2185,7 +2201,8 @@ def convert_timestamps_to_utc(
             "logger clock was moved back (e.g. at the end of summer time) and the repeated hour was recorded twice. "
             "Resolve the duplicate timestamps before converting to UTC.".format(len(duplicates),
                                                                                  _format_timestamps(duplicates)))
-    periods = _get_utc_offset_periods(utc_offsets, logger_serial_numbers)
+    periods = _get_utc_offset_periods(utc_offsets, logger_serial_numbers,
+                                      data_end_date=data.index.max() if len(data.index) else None)
 
     data = data if inplace else data.copy(deep=True)
     if data.empty:
