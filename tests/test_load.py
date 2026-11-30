@@ -764,8 +764,8 @@ def test_load_brighthub_get_data_parquet():
     assert np.allclose(df['Spd80mN'].values, sample['Spd80mN'].values)
 
 
-@pytest.mark.parametrize('kwargs, expected', [({}, 'false'), ({'date_to_inclusive': True}, 'true'),
-                                              ({'date_to_inclusive': False}, 'false')])
+@pytest.mark.parametrize('kwargs, expected', [({}, False), ({'date_to_inclusive': True}, True),
+                                              ({'date_to_inclusive': False}, False)])
 def test_load_brighthub_get_data_date_to_inclusive(kwargs, expected):
     api_response = MagicMock(status_code=200)
     api_response.json.return_value = {'url': 'https://example.com/presigned'}

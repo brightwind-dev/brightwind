@@ -1250,7 +1250,7 @@ class LoadBrightHub:
         return brighthub.request(
             f"/measurement-locations/{measurement_station_uuid}/timeseries-data",
             params={"date_from": date_from, "date_to": date_to, "file_extension": file_extension,
-                    "date_to_inclusive": str(bool(date_to_inclusive)).lower()})
+                    "date_to_inclusive": date_to_inclusive})
 
     @staticmethod
     def get_data(measurement_station_uuid, date_from=None, date_to=None, file_extension=_FILE_EXTENSION_NOT_SET,
@@ -1300,11 +1300,11 @@ class LoadBrightHub:
                                              date_from='2016-06-01',
                                              date_to='2016-07-01')
 
-        To get data for a specific time period including the last timestamp
+        To get data for a specific time period, including the 'date_to' timestamp in the response
         ::
             data = bw.LoadBrightHub.get_data(measurement_station_uuid='9344e576-6d5a-45f0-9750-2a7528ebfa14',
                                              date_from='2016-06-01',
-                                             date_to='2016-06-30 23:50:00',
+                                             date_to='2016-07-01',
                                              date_to_inclusive=True)
 
         To get data from a specific date
