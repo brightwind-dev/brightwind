@@ -14,10 +14,12 @@ from brightwind.utils.utils import _convert_df_to_series
 import re
 import six
 from colormap import rgb2hex, rgb2hls, hls2rgb
-from matplotlib.ticker import PercentFormatter
+from matplotlib.ticker import PercentFormatter, Formatter
 from matplotlib.colors import ListedColormap, to_hex, LinearSegmentedColormap
 import warnings
 from matplotlib.patches import Patch
+from matplotlib.figure import Figure
+from typing import List, Optional, Tuple, Union
 
 register_matplotlib_converters()
 
@@ -2032,6 +2034,131 @@ def plot_12x24_contours(tab_12x24, label=('Variable', 'mean'), plot=None):
     if plot is None:
         plt.close()
     return ax.get_figure()
+
+
+def plot_diurnal_lines(diurnal_df: pd.DataFrame, x_label: str = 'Hour of Day', y_label: str = 'Wind Speed [m/s]',
+                       y_limits: Optional[Tuple[Optional[float], Optional[float]]] = None,
+                       figure_size: Tuple[float, float] = (13, 13), use_colormap: bool = False,
+                       line_marker_types: Optional[Union[str, List[Optional[str]]]] = 'o',
+                       y_tick_label_format: Optional[Formatter] = None,
+                       label_fontsize: Optional[Union[float, str]] = None,
+                       tick_fontsize: Optional[Union[float, str]] = None,
+                       legend_fontsize: Optional[Union[float, str]] = None) -> Figure:
+    """
+    Plots a table of values by hour of day as lines, one line for each column, with the legend above the plot.
+    Colours are as for the brightwind library standard `COLOR_PALETTE.color_list`. If there are more columns than
+    colours, the colours are repeated with a lower opacity.
+
+    Font sizes that are not given are the brightwind style sizes set in `bw.mplstyle` (matplotlib `rcParams`).
+
+    :param diurnal_df:          The values by hour of day, as returned by `bw.dist_diurnal`: one row for each hour of
+                                the day (0 to 23) as the index, and one column for each line.
+    :type diurnal_df:           pandas.DataFrame
+    :param x_label:             Label for the x-axis. Default is 'Hour of Day'.
+    :type x_label:              str
+    :param y_label:             Label for the y-axis, e.g. 'Vertical Wind Speed [m/s]'. Default is 'Wind Speed [m/s]',
+                                which assumes the values are a wind speed.
+    :type y_label:              str
+    :param y_limits:            Lower and upper limit of the y-axis, e.g. so that two plots share a scale. None for
+                                either limit leaves it automatic, and (None, None) leaves the y-axis automatic.
+                                Default is None, which is from 0 up to the plotted values when none of the values are
+                                negative, and automatic otherwise.
+    :type y_limits:             tuple(float or None, float or None) or None
+    :param figure_size:         Figure size (width, height) in inches. Default is (13, 13).
+    :type figure_size:          tuple(float, float)
+    :param use_colormap:        Flag to colour the lines with equally spaced colours of the
+                                `bw.analyse.plot.COLOR_PALETTE.color_map_range` color map instead of the
+                                `COLOR_PALETTE.color_list` colours, e.g. for many lines. Default is False.
+    :type use_colormap:         bool
+    :param line_marker_types:   String or list of marker type(s) to use for the lines. Default is 'o'. If only one
+                                marker type is provided then all lines use the same marker, otherwise the number of
+                                marker types provided must be equal to the number of columns in `diurnal_df`. Use
+                                None, or None in the list, for a line with no marker. Marker type options are as for
+                                https://matplotlib.org/stable/api/markers_api.html
+    :type line_marker_types:    str or list(str or None) or None
+    :param y_tick_label_format: Format of the y-axis tick labels as a matplotlib Formatter, e.g.
+                                `matplotlib.ticker.StrMethodFormatter('{x:.2f}')` for 2 decimal places. Default is
+                                None, which is the default matplotlib format.
+    :type y_tick_label_format:  matplotlib.ticker.Formatter or None
+    :param label_fontsize:      Font size of the axis labels. Default is None, which is `rcParams['axes.labelsize']`.
+    :type label_fontsize:       float or str or None
+    :param tick_fontsize:       Font size of the axis tick labels. Default is None, which is
+                                `rcParams['xtick.labelsize']` and `rcParams['ytick.labelsize']`.
+    :type tick_fontsize:        float or str or None
+    :param legend_fontsize:     Font size of the legend. Default is None, which is `rcParams['legend.fontsize']`.
+    :type legend_fontsize:      float or str or None
+    :return:                    A line plot of the values by hour of day.
+    :rtype:                     matplotlib.figure.Figure
+    :raises TypeError:          If `line_marker_types` is not a str, a list or None.
+    :raises ValueError:         If `line_marker_types` is a list with a different length to the number of columns.
+
+    **Example usage**
+    ::
+        import brightwind as bw
+        data = bw.load_csv(bw.demo_datasets.demo_data)
+
+        # Hourly means of several columns
+        diurnal_df = bw.dist_diurnal(data[['Spd80mN', 'Spd80mS']], return_data=True)[1]
+        bw.analyse.plot.plot_diurnal_lines(diurnal_df)
+
+        # With the lines coloured from the color map, a shared y-axis scale and larger fonts
+        bw.analyse.plot.plot_diurnal_lines(diurnal_df, use_colormap=True, y_limits=(0, 12), label_fontsize=24,
+                                           tick_fontsize=20, legend_fontsize=20)
+
+        # Without markers, or with a different marker for each line
+        bw.analyse.plot.plot_diurnal_lines(diurnal_df, line_marker_types=None)
+        bw.analyse.plot.plot_diurnal_lines(diurnal_df, line_marker_types=['o', 'v'])
+
+    """
+    lines_df = pd.DataFrame(diurnal_df)
+    line_count = len(lines_df.columns)
+    if isinstance(line_marker_types, list):
+        if len(line_marker_types) != line_count:
+            raise ValueError(f"line_marker_types must have one marker for each of the {line_count} columns, "
+                             f"got {len(line_marker_types)} markers: {line_marker_types}")
+        markers = line_marker_types
+    elif line_marker_types is None or isinstance(line_marker_types, str):
+        markers = [line_marker_types] * line_count
+    else:
+        raise TypeError(f"line_marker_types must be a str, a list or None, got: {type(line_marker_types).__name__}")
+    if use_colormap:
+        if line_count > 1:
+            colors = _colormap_to_colorscale(COLOR_PALETTE.color_map_range, line_count)
+        else:
+            colors = [to_hex(COLOR_PALETTE.color_map_range(0.0))]
+        color_set_count = 1
+    else:
+        colors = list(COLOR_PALETTE.color_list)
+        color_set_count = int(np.ceil(line_count / len(colors)))
+
+    label_kwargs = {} if label_fontsize is None else {'fontsize': label_fontsize}
+    tick_kwargs = {} if tick_fontsize is None else {'labelsize': tick_fontsize}
+    legend_kwargs = {} if legend_fontsize is None else {'fontsize': legend_fontsize}
+
+    fig, ax = plt.subplots(figsize=figure_size)
+    for i_col, col in enumerate(lines_df.columns):
+        # Colours are repeated with a lower opacity for each set of colours used.
+        alpha = 1 - (0.8 / color_set_count) * (i_col // len(colors))
+        ax.plot(lines_df.index, lines_df[col], marker=markers[i_col], color=colors[i_col % len(colors)], alpha=alpha,
+                label=col)
+    ax.set_xticks(lines_df.index)
+    ax.set_xlim(0, 23)
+    if y_limits is not None:
+        ax.set_ylim(y_limits)
+    elif lines_df.min().min() >= 0:
+        ax.set_ylim(bottom=0)
+    if y_tick_label_format is not None:
+        ax.yaxis.set_major_formatter(y_tick_label_format)
+    ax.grid(True)
+    ax.tick_params(axis='both', **tick_kwargs)
+    ax.set_xlabel(x_label, **label_kwargs)
+    ax.set_ylabel(y_label, **label_kwargs)
+    legend = ax.legend(loc='upper center', bbox_to_anchor=(0.5, 1.15), ncol=min((line_count + 1) // 2, 5),
+                       handlelength=1, **legend_kwargs)
+    for handle in legend.get_lines():
+        handle.set_linewidth(4)
+    plt.close(fig)
+    return fig
 
 
 def plot_sector_ratio(sec_ratio, wdir, sec_ratio_dist, col_names, boom_dir_1=-1, boom_dir_2=-1,

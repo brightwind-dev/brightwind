@@ -4,7 +4,7 @@ from brightwind.analyse import plot as bw_plt
 import matplotlib.pyplot as plt
 import pandas as pd
 import numpy as np
-from matplotlib.ticker import PercentFormatter
+from matplotlib.ticker import PercentFormatter, StrMethodFormatter
 from matplotlib.dates import DateFormatter
 import matplotlib as mpl
 from colormap import rgb2hex, rgb2hls, hls2rgb
@@ -306,3 +306,114 @@ def test_plot_shear_by_sector():
     bw.analyse.plot.plot_shear_by_sector(scale_variable=roughness1, wind_rose_data=wind_rose_dist,
                                          calc_method='log_law')
 
+
+def test_plot_diurnal_lines():
+    diurnal_df = bw.dist_diurnal(DATA[WSPD_COLS], return_data=True)[1]
+    palette = bw_plt.COLOR_PALETTE.color_list
+
+    # Defaults: one line for each column, palette colours, legend of the column names and the figure closed
+    fig = bw_plt.plot_diurnal_lines(diurnal_df)
+    axes = fig.axes[0]
+    assert isinstance(fig, mpl.figure.Figure)
+    assert not plt.fignum_exists(fig.number)
+    assert len(axes.lines) == 6
+    assert [text.get_text() for text in axes.get_legend().get_texts()] == WSPD_COLS
+    assert [mpl.colors.to_hex(line.get_color()) for line in axes.lines] == \
+           [mpl.colors.to_hex(color) for color in palette[:6]]
+    assert axes.get_xlabel() == 'Hour of Day'
+    assert axes.get_ylabel() == 'Wind Speed [m/s]'
+    assert axes.get_ylim()[0] == 0
+    assert axes.get_xlim() == (0, 23)
+    assert list(axes.get_xticks()) == list(range(24))
+    assert tuple(fig.get_size_inches()) == (13, 13)
+    assert axes.yaxis.get_major_formatter().__class__ is mpl.ticker.ScalarFormatter
+
+    # The font sizes default to the brightwind style (rcParams)
+    label_size = mpl.font_manager.FontProperties(size=mpl.rcParams['axes.labelsize']).get_size_in_points()
+    tick_size = mpl.font_manager.FontProperties(size=mpl.rcParams['xtick.labelsize']).get_size_in_points()
+    legend_size = mpl.font_manager.FontProperties(size=mpl.rcParams['legend.fontsize']).get_size_in_points()
+    assert axes.xaxis.label.get_fontsize() == label_size
+    assert axes.yaxis.label.get_fontsize() == label_size
+    assert axes.get_xticklabels()[0].get_fontsize() == tick_size
+    assert axes.get_yticklabels()[0].get_fontsize() == tick_size
+    assert axes.get_legend().get_texts()[0].get_fontsize() == legend_size
+
+    # x_label and y_label
+    axes = bw_plt.plot_diurnal_lines(diurnal_df, x_label='Test x', y_label='Vertical Wind Speed [m/s]').axes[0]
+    assert axes.get_xlabel() == 'Test x'
+    assert axes.get_ylabel() == 'Vertical Wind Speed [m/s]'
+
+    # y_limits: the default is from 0 when the values are not negative, and automatic otherwise
+    assert bw_plt.plot_diurnal_lines(diurnal_df, y_limits=None).axes[0].get_ylim()[0] == 0
+    negative_df = diurnal_df[['Spd80mN']] - 10
+    negative_axes = bw_plt.plot_diurnal_lines(negative_df).axes[0]
+    assert negative_axes.get_ylim()[0] < negative_axes.get_ylim()[1]
+    assert not negative_axes.yaxis_inverted()
+    assert negative_axes.get_ylim()[1] < 0
+    # y_limits given, with None for a limit leaving it automatic and (None, None) leaving both automatic
+    assert bw_plt.plot_diurnal_lines(diurnal_df, y_limits=(2, 12)).axes[0].get_ylim() == (2, 12)
+    assert bw_plt.plot_diurnal_lines(diurnal_df, y_limits=(None, 12)).axes[0].get_ylim()[1] == 12
+    assert bw_plt.plot_diurnal_lines(diurnal_df, y_limits=(None, 12)).axes[0].get_ylim()[0] > 0
+    assert bw_plt.plot_diurnal_lines(diurnal_df, y_limits=(1, None)).axes[0].get_ylim()[0] == 1
+    assert bw_plt.plot_diurnal_lines(diurnal_df, y_limits=(None, None)).axes[0].get_ylim()[0] > 0
+    assert bw_plt.plot_diurnal_lines(negative_df, y_limits=(0, None)).axes[0].get_ylim()[0] == 0
+
+    # figure_size
+    assert tuple(bw_plt.plot_diurnal_lines(diurnal_df, figure_size=(8, 6)).get_size_inches()) == (8, 6)
+
+    # use_colormap, for several lines and for a single line
+    axes = bw_plt.plot_diurnal_lines(diurnal_df, use_colormap=True).axes[0]
+    expected_colors = bw_plt._colormap_to_colorscale(bw_plt.COLOR_PALETTE.color_map_range, 6)
+    assert [mpl.colors.to_hex(line.get_color()) for line in axes.lines] == expected_colors
+    assert expected_colors != [mpl.colors.to_hex(color) for color in palette[:6]]
+    assert len(bw_plt.plot_diurnal_lines(diurnal_df[['Spd80mN']], use_colormap=True).axes[0].lines) == 1
+
+    # line_marker_types: the default is a circle on every line, None is no markers, a string is one marker for all
+    # lines and a list is one marker for each line, with None in the list for a line without a marker
+    assert [line.get_marker() for line in fig.axes[0].lines] == ['o'] * 6
+    no_marker_lines = bw_plt.plot_diurnal_lines(diurnal_df, line_marker_types=None).axes[0].lines
+    assert [line.get_marker() for line in no_marker_lines] == ['None'] * 6
+    assert [line.get_marker() for line in bw_plt.plot_diurnal_lines(
+        diurnal_df, line_marker_types='.').axes[0].lines] == ['.'] * 6
+    list_markers = ['o', 'v', None, '^', '<', 's']
+    assert [line.get_marker() for line in bw_plt.plot_diurnal_lines(
+        diurnal_df, line_marker_types=list_markers).axes[0].lines] == ['o', 'v', 'None', '^', '<', 's']
+    open_figures = plt.get_fignums()
+    with pytest.raises(ValueError, match='line_marker_types must have one marker for each of the 6 columns, got 2'):
+        bw_plt.plot_diurnal_lines(diurnal_df, line_marker_types=['o', 'v'])
+    with pytest.raises(TypeError, match='line_marker_types must be a str, a list or None, got: int'):
+        bw_plt.plot_diurnal_lines(diurnal_df, line_marker_types=5)
+    assert plt.get_fignums() == open_figures
+
+    # y_tick_label_format
+    axes = bw_plt.plot_diurnal_lines(diurnal_df, y_tick_label_format=StrMethodFormatter('{x:.2f}')).axes[0]
+    assert axes.yaxis.get_major_formatter()(7.0, 0) == '7.00'
+
+    # label_fontsize, tick_fontsize and legend_fontsize
+    axes = bw_plt.plot_diurnal_lines(diurnal_df, label_fontsize=24, tick_fontsize=20, legend_fontsize=18).axes[0]
+    assert axes.xaxis.label.get_fontsize() == 24
+    assert axes.yaxis.label.get_fontsize() == 24
+    assert axes.get_xticklabels()[0].get_fontsize() == 20
+    assert axes.get_yticklabels()[0].get_fontsize() == 20
+    assert axes.get_legend().get_texts()[0].get_fontsize() == 18
+
+    # The legend has two rows, up to a maximum of 5 columns
+    def legend_column_count(legend_fig):
+        legend_fig.canvas.draw()
+        return len({round(text.get_window_extent().x0) for text in legend_fig.axes[0].get_legend().get_texts()})
+
+    assert legend_column_count(bw_plt.plot_diurnal_lines(diurnal_df[['Spd80mN']])) == 1
+    assert legend_column_count(bw_plt.plot_diurnal_lines(diurnal_df[['Spd80mN', 'Spd80mS']])) == 1
+    assert legend_column_count(bw_plt.plot_diurnal_lines(diurnal_df)) == 3
+    assert legend_column_count(bw_plt.plot_diurnal_lines(pd.concat([diurnal_df] * 2, axis=1).set_axis(
+        [f'Line{i}' for i in range(12)], axis=1))) == 5
+
+    # More lines than palette colours repeat the colours with a lower opacity, without changing the palette
+    palette_length = len(palette)
+    many_df = pd.DataFrame({f'Line{i}': diurnal_df['Spd80mN'] + i for i in range(palette_length + 2)})
+    lines = bw_plt.plot_diurnal_lines(many_df).axes[0].lines
+    assert len(lines) == palette_length + 2
+    assert lines[0].get_alpha() == 1
+    assert mpl.colors.to_hex(lines[palette_length].get_color()) == mpl.colors.to_hex(palette[0])
+    assert lines[palette_length].get_alpha() < 1
+    assert len(bw_plt.COLOR_PALETTE.color_list) == palette_length

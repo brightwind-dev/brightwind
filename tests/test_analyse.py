@@ -4,6 +4,7 @@ import pandas as pd
 import numpy as np
 import matplotlib as mpl
 import matplotlib.dates as mdates
+from matplotlib.ticker import StrMethodFormatter
 
 DATA = bw.load_csv(bw.demo_datasets.demo_data)
 DATA = bw.apply_cleaning(DATA, bw.demo_datasets.demo_cleaning_file)
@@ -203,6 +204,110 @@ def test_dist_12x24():
 
     bw.dist_12x24(DATA.PrcpTot, aggregation_method=custom_agg, return_data=True)
     assert True
+
+
+def test_dist_diurnal():
+    # Plot and table, with the table indexed by hour of day and one column for each input column
+    diurnal_plot, diurnal_df = bw.dist_diurnal(DATA[WSPD_COLS], return_data=True)
+    assert isinstance(diurnal_plot, mpl.figure.Figure)
+    assert diurnal_df.shape == (24, 6)
+    assert diurnal_df.index.name == 'Hour'
+    assert list(diurnal_df.index) == list(range(24))
+    assert list(diurnal_df.columns) == WSPD_COLS
+    assert np.allclose(diurnal_df.iloc[0].values, [7.04040, 6.88135, 6.53310, 6.58942, 6.17190, 6.20088])
+    assert np.allclose(diurnal_df.iloc[23].values, [7.00844, 6.84628, 6.50241, 6.56441, 6.14830, 6.18492])
+    assert np.allclose(diurnal_df.values, DATA[WSPD_COLS].groupby(DATA.index.hour).mean().values)
+    assert len(diurnal_plot.axes[0].lines) == 6
+
+    # Without return_data only the plot is returned
+    assert isinstance(bw.dist_diurnal(DATA[WSPD_COLS]), mpl.figure.Figure)
+
+    # A series is tabulated as one column, and one without a name is given the name 'Value'
+    series_plot, series_df = bw.dist_diurnal(DATA.Spd80mN, return_data=True)
+    assert series_df.shape == (24, 1)
+    assert np.allclose(series_df['Spd80mN'], diurnal_df['Spd80mN'])
+    assert len(series_plot.axes[0].lines) == 1
+    unnamed_plot, unnamed_df = bw.dist_diurnal(pd.Series(DATA.Spd80mN.values, index=DATA.index), return_data=True)
+    assert list(unnamed_df.columns) == ['Value']
+    assert [text.get_text() for text in unnamed_plot.axes[0].get_legend().get_texts()] == ['Value']
+    assert np.allclose(unnamed_df['Value'], diurnal_df['Spd80mN'])
+
+    # The y-axis is from 0 when no values are negative, and automatic otherwise, e.g. for a vertical wind speed
+    assert series_plot.axes[0].get_ylim()[0] == 0
+    negative_plot = bw.dist_diurnal(DATA.Spd80mN - 10, y_label='Vertical Wind Speed [m/s]')
+    assert not negative_plot.axes[0].yaxis_inverted()
+    assert negative_plot.axes[0].get_ylim()[1] < 0
+    assert bw.dist_diurnal(DATA.Spd80mN, y_limits=(None, None)).axes[0].get_ylim()[0] > 0
+    assert bw.dist_diurnal(DATA.Spd80mN, y_limits=(None, 12)).axes[0].get_ylim()[1] == 12
+
+    # More lines than palette colours, and a single line coloured from the color map
+    line_count = len(bw.analyse.plot.COLOR_PALETTE.color_list) + 2
+    many_df = pd.concat([DATA.Spd80mN.rename(f'Line{i}') + i for i in range(line_count)], axis=1)
+    many_lines = bw.dist_diurnal(many_df).axes[0].lines
+    assert len(many_lines) == line_count
+    assert many_lines[-1].get_alpha() < 1
+    assert len(bw.dist_diurnal(DATA.Spd80mN, use_colormap=True).axes[0].lines) == 1
+
+    # aggregation_method as a string and as a function
+    _, sum_df = bw.dist_diurnal(DATA[['Spd80mN']], aggregation_method='sum', return_data=True)
+    assert np.allclose(sum_df.iloc[0], 27879.996)
+    _, max_df = bw.dist_diurnal(DATA[['Spd80mN']], aggregation_method='max', return_data=True)
+    assert (max_df['Spd80mN'] >= diurnal_df['Spd80mN']).all()
+
+    def custom_agg(x):
+        return x.mean() + (2 * x.std())
+
+    _, custom_df = bw.dist_diurnal(DATA[WSPD_COLS], aggregation_method=custom_agg, return_data=True)
+    grouped = DATA[WSPD_COLS].groupby(DATA.index.hour)
+    assert np.allclose(custom_df.values, (grouped.mean() + 2 * grouped.std()).values)
+
+    # Hours with no data are not included in the table
+    afternoon_df = DATA.loc[DATA.index.hour >= 12, WSPD_COLS]
+    _, afternoon_diurnal_df = bw.dist_diurnal(afternoon_df, return_data=True)
+    assert list(afternoon_diurnal_df.index) == list(range(12, 24))
+
+    # Each appearance argument is passed to the plot
+    custom_plot = bw.dist_diurnal(
+        DATA[WSPD_COLS[:2]], x_label='Test x label', y_label='Test y label', y_limits=(1, 12), figure_size=(8, 6),
+        use_colormap=True, line_marker_types=['v', None], y_tick_label_format=StrMethodFormatter('{x:.2f}'),
+        label_fontsize=24, tick_fontsize=20, legend_fontsize=18)
+    axes = custom_plot.axes[0]
+    assert axes.get_xlabel() == 'Test x label'
+    assert axes.get_ylabel() == 'Test y label'
+    assert axes.get_ylim() == (1, 12)
+    assert tuple(custom_plot.get_size_inches()) == (8, 6)
+    assert axes.lines[0].get_color() != bw.analyse.plot.COLOR_PALETTE.color_list[0]
+    assert [line.get_marker() for line in axes.lines] == ['v', 'None']
+    assert axes.yaxis.get_major_formatter()(7.0, 0) == '7.00'
+    assert axes.xaxis.label.get_fontsize() == 24
+    assert axes.get_xticklabels()[0].get_fontsize() == 20
+    assert axes.get_legend().get_texts()[0].get_fontsize() == 18
+
+    # line_marker_types: a circle on every line by default, None for no markers, a string for one marker on all lines
+    assert [line.get_marker() for line in diurnal_plot.axes[0].lines] == ['o'] * 6
+    no_marker_lines = bw.dist_diurnal(DATA[WSPD_COLS], line_marker_types=None).axes[0].lines
+    assert [line.get_marker() for line in no_marker_lines] == ['None'] * 6
+    assert [line.get_marker() for line in bw.dist_diurnal(
+        DATA[WSPD_COLS], line_marker_types='.').axes[0].lines] == ['.'] * 6
+    with pytest.raises(ValueError, match='line_marker_types must have one marker for each of the 6 columns, got 2'):
+        bw.dist_diurnal(DATA[WSPD_COLS], line_marker_types=['o', 'v'])
+    with pytest.raises(TypeError, match='line_marker_types must be a str, a list or None, got: int'):
+        bw.dist_diurnal(DATA[WSPD_COLS], line_marker_types=5)
+
+    # Defaults
+    default_axes = diurnal_plot.axes[0]
+    assert default_axes.get_xlabel() == 'Hour of Day'
+    assert default_axes.get_ylabel() == 'Wind Speed [m/s]'
+    assert default_axes.get_ylim()[0] == 0
+    assert tuple(diurnal_plot.get_size_inches()) == (13, 13)
+
+    # Invalid inputs
+    with pytest.raises(TypeError, match='DatetimeIndex, got: RangeIndex'):
+        bw.dist_diurnal(DATA[WSPD_COLS].reset_index(drop=True))
+    with pytest.raises(TypeError, match='Series or DataFrame, got: list'):
+        bw.dist_diurnal([1.0, 2.0, 3.0])
+    with pytest.raises(ValueError, match=r'must not be empty, got data of shape: \(0, 6\)'):
+        bw.dist_diurnal(DATA[WSPD_COLS].iloc[0:0])
 
 
 def test_ti_twelve_by_24():

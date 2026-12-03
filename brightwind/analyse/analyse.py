@@ -16,8 +16,9 @@ from brightwind.export.export import _calc_mean_speed_of_freq_tab
 import matplotlib.pyplot as plt
 import warnings
 import textwrap
-from matplotlib.ticker import PercentFormatter
-from typing import Union
+from matplotlib.ticker import PercentFormatter, Formatter
+from matplotlib.figure import Figure
+from typing import Callable, List, Tuple, Union
 
 __all__ = ['monthly_means',
            'momm',
@@ -27,6 +28,7 @@ __all__ = ['monthly_means',
            'dist_by_dir_sector',
            'dist_matrix_by_dir_sector',
            'dist_12x24',
+           'dist_diurnal',
            'freq_distribution',
            'freq_table',
            'time_continuity_gaps',
@@ -1615,6 +1617,133 @@ def dist_12x24(var_series, aggregation_method='mean', var_name_label=None, retur
         return bw_plt.plot_12x24_contours(pvt_tbl, label=(var_name_label, aggregation_method)), \
                pvt_tbl
     return bw_plt.plot_12x24_contours(pvt_tbl, label=(var_name_label, aggregation_method))
+
+
+def dist_diurnal(data: Union[pd.Series, pd.DataFrame], aggregation_method: Union[str, Callable] = 'mean',
+                 return_data: bool = False, x_label: str = 'Hour of Day', y_label: str = 'Wind Speed [m/s]',
+                 y_limits: Union[Tuple[Union[float, None], Union[float, None]], None] = None,
+                 figure_size: Tuple[float, float] = (13, 13), use_colormap: bool = False,
+                 line_marker_types: Union[str, List[Union[str, None]], None] = 'o',
+                 y_tick_label_format: Union[Formatter, None] = None, label_fontsize: Union[float, str, None] = None,
+                 tick_fontsize: Union[float, str, None] = None, legend_fontsize: Union[float, str, None] = None
+                 ) -> Union[Figure, Tuple[Figure, pd.DataFrame]]:
+    """
+    Derives a statistic of a timeseries for each hour of the day, using the whole timeseries, and plots it as lines.
+    The input can be a Series or a DataFrame, with one line plotted for each column. Can also return the table of
+    values by hour of day with the plot. The statistic is the mean unless `aggregation_method` is changed.
+
+    The hour of day is that of the timestamps of `data`, so it is in the time zone of the data, e.g. the logger clock
+    or UTC. Hours with no data in `data` are not included in the table.
+
+    The mean is the arithmetic mean, so it is not valid for wind direction columns.
+
+    Font sizes that are not given are the brightwind style sizes set in `bw.mplstyle` (matplotlib `rcParams`).
+
+    :param data:                A timeseries to derive the values by hour of day for. Can have multiple columns.
+    :type data:                 pandas.Series or pandas.DataFrame
+    :param aggregation_method:  'mean' by default, calculates the mean of the data for each hour of the day. Can be
+                                changed to 'sum', 'std', 'min', 'max', for sum, standard deviation, minimum, maximum.
+                                Can also pass a function.
+    :type aggregation_method:   str or function
+    :param return_data:         To return the table of values by hour of day along with the plot. Default is False.
+    :type return_data:          bool
+    :param x_label:             Label for the x-axis. Default is 'Hour of Day'.
+    :type x_label:              str
+    :param y_label:             Label for the y-axis, e.g. 'Vertical Wind Speed [m/s]'. Default is 'Wind Speed [m/s]',
+                                which assumes the values are a wind speed.
+    :type y_label:              str
+    :param y_limits:            Lower and upper limit of the y-axis, e.g. so that two plots share a scale. None for
+                                either limit leaves it automatic, and (None, None) leaves the y-axis automatic.
+                                Default is None, which is from 0 up to the plotted values when none of the values are
+                                negative, and automatic otherwise.
+    :type y_limits:             tuple(float or None, float or None) or None
+    :param figure_size:         Figure size (width, height) in inches. Default is (13, 13).
+    :type figure_size:          tuple(float, float)
+    :param use_colormap:        Flag to colour the lines with equally spaced colours of the
+                                `bw.analyse.plot.COLOR_PALETTE.color_map_range` color map instead of the
+                                `COLOR_PALETTE.color_list` colours, e.g. for many lines. Default is False.
+    :type use_colormap:         bool
+    :param line_marker_types:   String or list of marker type(s) to use for the lines. Default is 'o'. If only one
+                                marker type is provided then all lines use the same marker, otherwise the number of
+                                marker types provided must be equal to the number of columns in `data`. Use None, or
+                                None in the list, for a line with no marker. Marker type options are as for
+                                https://matplotlib.org/stable/api/markers_api.html
+    :type line_marker_types:    str or list(str or None) or None
+    :param y_tick_label_format: Format of the y-axis tick labels as a matplotlib Formatter, e.g.
+                                `matplotlib.ticker.StrMethodFormatter('{x:.2f}')` for 2 decimal places. Default is
+                                None, which is the default matplotlib format.
+    :type y_tick_label_format:  matplotlib.ticker.Formatter or None
+    :param label_fontsize:      Font size of the axis labels. Default is None, which is `rcParams['axes.labelsize']`.
+    :type label_fontsize:       float or str or None
+    :param tick_fontsize:       Font size of the axis tick labels. Default is None, which is
+                                `rcParams['xtick.labelsize']` and `rcParams['ytick.labelsize']`.
+    :type tick_fontsize:        float or str or None
+    :param legend_fontsize:     Font size of the legend. Default is None, which is `rcParams['legend.fontsize']`.
+    :type legend_fontsize:      float or str or None
+    :return:                    A line plot of the values by hour of day. If 'return_data' is True it returns a tuple
+                                where the first element is the plot and the second is the table of values, with one
+                                row for each hour of the day (0 to 23) as the index named 'Hour', and one column for
+                                each column of `data`.
+    :rtype:                     matplotlib.figure.Figure or tuple(matplotlib.figure.Figure, pandas.DataFrame)
+    :raises TypeError:          If `data` is not a Series or DataFrame, or its index is not a DatetimeIndex, or
+                                `line_marker_types` is not a str, a list or None.
+    :raises ValueError:         If `data` is empty, or `line_marker_types` is a list with a different length to the
+                                number of columns of `data`.
+
+    **Example usage**
+    ::
+        import brightwind as bw
+        from matplotlib.ticker import StrMethodFormatter
+        data = bw.load_csv(bw.demo_datasets.demo_data)
+
+        # Hourly means of several columns, returning the table
+        diurnal_plot, diurnal_df = bw.dist_diurnal(data[['Spd80mN', 'Spd80mS', 'Spd60mN']], return_data=True)
+        print(diurnal_df)
+        diurnal_plot
+
+        # For a single column only
+        bw.dist_diurnal(data.Spd80mN)
+
+        # For the sum of each hour of the day, with a different y-axis label
+        bw.dist_diurnal(data.PrcpTot, aggregation_method='sum', y_label='Precipitation [mm]')
+
+        # For a custom aggregation method
+        def custom_agg(x):
+            return x.mean() + (2 * x.std())
+
+        bw.dist_diurnal(data[['Spd80mN', 'Spd80mS']], aggregation_method=custom_agg)
+
+        # To share the y-axis scale with another plot, show 2 decimal places on the y-axis and colour the lines
+        # from the color map
+        bw.dist_diurnal(data[['Spd80mN', 'Spd80mS', 'Spd60mN']], y_limits=(0, 12),
+                        y_tick_label_format=StrMethodFormatter('{x:.2f}'), use_colormap=True)
+
+        # For larger fonts, e.g. for a figure that is scaled down when placed in a document
+        bw.dist_diurnal(data[['Spd80mN', 'Spd80mS']], label_fontsize=24, tick_fontsize=20, legend_fontsize=20)
+
+        # For lines without markers, or with a different marker for each line
+        bw.dist_diurnal(data[['Spd80mN', 'Spd80mS']], line_marker_types=None)
+        bw.dist_diurnal(data[['Spd80mN', 'Spd80mS']], line_marker_types=['o', 'v'])
+
+    """
+    if not isinstance(data, (pd.Series, pd.DataFrame)):
+        raise TypeError(f"data must be a pandas Series or DataFrame, got: {type(data).__name__}")
+    if not isinstance(data.index, pd.DatetimeIndex):
+        raise TypeError(f"The index of data must be a pandas DatetimeIndex, got: {type(data.index).__name__}")
+    if data.empty:
+        raise ValueError(f"data must not be empty, got data of shape: {data.shape}")
+
+    # A Series without a name is given one so that its line has a meaningful legend label.
+    data_df = data.to_frame(name='Value' if data.name is None else data.name) if isinstance(data, pd.Series) \
+        else pd.DataFrame(data)
+    diurnal_df = data_df.groupby(data_df.index.hour).agg(aggregation_method).rename_axis('Hour')
+    diurnal_plot = bw_plt.plot_diurnal_lines(
+        diurnal_df, x_label=x_label, y_label=y_label, y_limits=y_limits, figure_size=figure_size,
+        use_colormap=use_colormap, line_marker_types=line_marker_types, y_tick_label_format=y_tick_label_format,
+        label_fontsize=label_fontsize, tick_fontsize=tick_fontsize, legend_fontsize=legend_fontsize)
+    if return_data:
+        return diurnal_plot, diurnal_df
+    return diurnal_plot
 
 
 class TI:

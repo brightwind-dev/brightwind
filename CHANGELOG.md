@@ -14,7 +14,7 @@ Additional labels for pre-release and build metadata are available as extensions
 XX-Xxx-2026
 
 ### New Features and Enhancements
-1. 
+1. Add `bw.dist_diurnal` function to plot the mean (or another statistic, using `aggregation_method` as for `bw.dist_12x24`) of one or more timeseries columns for each hour of the day as lines, and optionally return the table of values with the plot. The lines are drawn by the new `bw.analyse.plot.plot_diurnal_lines` function, which takes label, y-axis limit, figure size, colour map, line marker, y-axis tick label format and font size arguments, with the font sizes defaulting to the brightwind style (Issue [#463](https://github.com/brightwind-dev/brightwind/issues/463))
 
 ### Bug Fixes
 1. 
