@@ -55,6 +55,7 @@ Analyse
     dist_of_wind_speed
     dist_by_dir_sector
     dist_12x24
+    dist_diurnal
     freq_distribution
     freq_table
     calc_air_density
