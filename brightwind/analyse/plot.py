@@ -2316,6 +2316,126 @@ def plot_log_law(avg_slope, avg_intercept, wspds, heights, max_plot_height=None)
     return ax.get_figure()
 
 
+def plot_shear_time_series_profile(plot_heights, percentile_profiles, sample_profiles, heights,
+                                   median_timestamp_wspds, mean_profile, median_label, mean_label,
+                                   median_timestamp_label, reference_height):
+    """
+    Plot the spread of the normalised wind profiles fitted to each timestamp by `Shear.TimeSeries`. The fitted
+    profile of a sample of the individual timestamps is shown in grey behind the 10th to 90th and 25th to 75th
+    percentile bands and the median of the fitted profiles. The normalised measured wind speeds of the timestamp with
+    the median shear and the profile fitted to the mean wind speeds are also shown. All wind speeds are normalised by the fitted
+    wind speed at the reference height.
+
+    :param plot_heights:        Heights at which the profiles are given.
+    :type plot_heights:         numpy.ndarray
+    :param percentile_profiles: Normalised profile at each of the 10th, 25th, 50th, 75th and 90th percentiles, keyed by
+                                the percentile.
+    :type percentile_profiles:  dict
+    :param sample_profiles:     2D array of the normalised fitted profiles of a sample of timestamps, one row per
+                                timestamp and one column per plot height.
+    :type sample_profiles:      numpy.ndarray
+    :param heights:             Measurement heights.
+    :type heights:              list
+    :param median_timestamp_wspds: Normalised measured wind speeds, at each measurement height, of the timestamp
+                                with the median shear.
+    :type median_timestamp_wspds:  numpy.ndarray
+    :param mean_profile:        Normalised profile fitted to the mean wind speed at each measurement height.
+    :type mean_profile:         numpy.ndarray
+    :param median_label:        Legend label for the median profile.
+    :type median_label:         str
+    :param mean_label:          Legend label for the profile fitted to the mean wind speeds.
+    :type mean_label:           str
+    :param median_timestamp_label: Legend label for the measured wind speeds of the median shear timestamp.
+    :type median_timestamp_label:  str
+    :param reference_height:    Height the wind speeds are normalised to.
+    :type reference_height:     float
+    :return:                    matplotlib.figure.Figure
+    """
+    fig, ax = plt.subplots(figsize=(10, 10))
+    segments = [np.column_stack([profile, plot_heights]) for profile in sample_profiles]
+    ax.add_collection(mpl.collections.LineCollection(segments, colors=COLOR_PALETTE.tenth, linewidths=0.5,
+                                                     alpha=0.15, zorder=1))
+    ax.fill_betweenx(plot_heights, percentile_profiles[10], percentile_profiles[90], color=COLOR_PALETTE.primary_80,
+                     alpha=0.6, linewidth=0, zorder=2, label='10th to 90th percentile')
+    ax.fill_betweenx(plot_heights, percentile_profiles[25], percentile_profiles[75], color=COLOR_PALETTE.primary,
+                     alpha=0.6, linewidth=0, zorder=3, label='25th to 75th percentile')
+    ax.plot(percentile_profiles[50], plot_heights, '-', color=COLOR_PALETTE.primary_10, linewidth=2, zorder=4,
+            label=median_label)
+    ax.plot(mean_profile, plot_heights, '--', color=COLOR_PALETTE.fourth, linewidth=2, zorder=4, label=mean_label)
+    ax.scatter(median_timestamp_wspds, heights, marker='o', color=COLOR_PALETTE.secondary, edgecolors='white', s=50,
+               zorder=5, label=median_timestamp_label)
+    ax.plot([], [], '-', color=COLOR_PALETTE.tenth, label='Individual timestamps (sample)')
+
+    ax.set_xlabel('Wind Speed normalised to {} m [-]'.format(reference_height))
+    ax.set_ylabel('Height AGL [m]')
+    x_min = min(percentile_profiles[10].min(), percentile_profiles[90].min(), np.nanmin(median_timestamp_wspds))
+    x_max = max(percentile_profiles[10].max(), percentile_profiles[90].max(), np.nanmax(median_timestamp_wspds))
+    x_pad = 0.25 * (x_max - x_min)
+    ax.set_xlim(x_min - x_pad, x_max + x_pad)
+    ax.set_ylim(0, max(plot_heights) + 10)
+    ax.grid()
+    ax.legend(loc='lower right')
+    plt.close(fig)
+    return fig
+
+
+def plot_shear_time_series_dist(values, bin_width, x_label, inner_range=None, log_scale=False,
+                                display_percentiles=(0.1, 99.9)):
+    """
+    Plot the frequency distribution of the shear values calculated for each timestamp by `Shear.TimeSeries`. Bins
+    are centred on multiples of `bin_width`. If `inner_range` is given, bins whose centre lies within it are shown in
+    a darker colour. Only bins between the `display_percentiles` of the values are shown, but the frequency of each
+    bin is a percentage of all values.
+
+    :param values:      Shear value for each timestamp, e.g. alpha or log10 of the roughness coefficient.
+    :type values:       numpy.ndarray
+    :param bin_width:   Width of each bin, in the units of `values`.
+    :type bin_width:    float
+    :param x_label:     Label for the x-axis.
+    :type x_label:      str
+    :param inner_range: Optional (lower, upper) range, in the units of `values`, to highlight.
+    :type inner_range:  tuple or None
+    :param log_scale:   If True, `values` are log10 values and the x tick labels are shown as powers of 10.
+    :type log_scale:    bool
+    :param display_percentiles: (lower, upper) percentiles of the values that set the range of bins shown, to leave
+                        out long tails of very rare values.
+    :type display_percentiles:  tuple
+    :return:            matplotlib.figure.Figure
+    """
+    values = values[np.isfinite(values)]
+    lower, upper = np.percentile(values, display_percentiles)
+    first_bin = np.floor(lower / bin_width + 0.5)
+    last_bin = np.floor(upper / bin_width + 0.5)
+    bin_centres = np.arange(first_bin, last_bin + 1) * bin_width
+    counts, _ = np.histogram(values, bins=np.append(bin_centres - bin_width / 2, bin_centres[-1] + bin_width / 2))
+    freq = counts / len(values) * 100
+
+    colors = np.full(len(bin_centres), COLOR_PALETTE.primary, dtype=object)
+    if inner_range is not None:
+        inner = (bin_centres >= min(inner_range) - 1e-9 * bin_width) & \
+                (bin_centres <= max(inner_range) + 1e-9 * bin_width)
+        colors[inner] = COLOR_PALETTE.primary_35
+
+    fig, ax = plt.subplots(figsize=(15, 8))
+    ax.bar(bin_centres, freq, width=0.8 * bin_width, color=list(colors), zorder=2)
+    ax.set_xlabel(x_label)
+    ax.set_ylabel('Frequency [%]')
+    ax.yaxis.set_major_formatter(PercentFormatter(decimals=1))
+    tick_step = bin_width * max(1, int(np.ceil(len(bin_centres) / 40)))
+    ax.xaxis.set_major_locator(mpl.ticker.MultipleLocator(tick_step))
+    if log_scale:
+        ax.xaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda x, pos: r'$10^{{{:.0f}}}$'.format(x)))
+    else:
+        ax.xaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda x, pos: '{:.2f}'.format(x)))
+    ax.tick_params(axis='x', rotation=90)
+    ax.set_xlim(bin_centres[0] - bin_width, bin_centres[-1] + bin_width)
+    ax.set_ylim(0, freq.max() * 1.1)
+    ax.grid(True, zorder=0)
+    ax.set_axisbelow(True)
+    plt.close(fig)
+    return fig
+
+
 def plot_shear_time_of_day(df, calc_method, plot_type='step'):
     """
     Function used by Shear.TimeOfDay for plotting the hourly shear for each calendar month or an average of all months.
