@@ -14,10 +14,10 @@ Additional labels for pre-release and build metadata are available as extensions
 XX-Xxx-2026
 
 ### New Features and Enhancements
-1. 
+1. Add optional `shear_limits` argument to `Shear.TimeSeries` to set alpha or roughness coefficient values outside (min, max) limits to the limits, with a warning stating how many timestamps were changed ([#663](https://github.com/brightwind-dev/brightwind/issues/663))
 
 ### Bug Fixes
-1. 
+1. Log law scaling in `Shear` now scales wind speeds by a factor of 1, instead of returning NaN, where the roughness coefficient is 0 or infinity (a flat wind speed profile) or so small that the calculation overflowed ([#663](https://github.com/brightwind-dev/brightwind/issues/663))
 
 ### Deprecated
 1. 

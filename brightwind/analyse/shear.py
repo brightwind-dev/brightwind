@@ -9,6 +9,8 @@ from brightwind.transform import transform as tf
 from brightwind.analyse.analyse import dist_by_dir_sector, coverage, _convert_df_to_series
 import re
 import warnings
+from numbers import Real
+from typing import List, Optional, Sequence, Tuple, Union
 
 pd.options.mode.chained_assignment = None
 
@@ -22,8 +24,10 @@ class Shear:
 
     class TimeSeries:
 
-        def __init__(self, wspds, heights, min_speed=3, calc_method='power_law', max_plot_height=None,
-                     maximise_data=False, plot=True):
+        def __init__(self, wspds: Union[pd.DataFrame, List[pd.Series], list], heights: list, min_speed: float = 3,
+                     calc_method: str = 'power_law', max_plot_height: Optional[float] = None,
+                     maximise_data: bool = False, plot: bool = True,
+                     shear_limits: Optional[Sequence[Optional[float]]] = None) -> None:
             """
             Calculates alpha, using the power law, or the roughness coefficient, using the log law, for each timestamp
             of a wind series.
@@ -48,6 +52,22 @@ class Shear:
            :param plot:             If True (default), the average wind profile plot is generated. If False, no plot is
                                     generated and the 'plot' attribute is None, which saves time on large datasets.
            :type plot:              bool
+           :param shear_limits:     Optional (min, max) limits for the alpha or roughness coefficient calculated for
+                                    each timestamp. Values below the minimum are set to the minimum and values above
+                                    the maximum are set to the maximum, so that unrealistic values do not bias the
+                                    wind speeds scaled by `apply()`. A warning states how many timestamps were set to
+                                    each limit. Either limit can be None to leave that side unlimited. Default is
+                                    None, no limits.
+
+                                    - 'power_law': limits for alpha, e.g. (-0.25, 1.25).
+                                    - 'log_law': limits for the roughness coefficient in metres, which must be greater
+                                      than 0, e.g. (0.0002, 2.0). Wind speeds that decrease with height give a fitted
+                                      roughness coefficient above the measurement heights. Setting such a value to the
+                                      maximum turns the decrease in wind speed with height into an increase. A nearly
+                                      flat wind speed profile gives a roughness coefficient of 0, if it increases with
+                                      height, or infinity, if it decreases. These are set to the minimum or maximum
+                                      like any other value, so the minimum is also the least shear applied.
+           :type shear_limits:     tuple(float or None, float or None) or list(float or None) or None
            :return:                 TimeSeries object containing calculated alpha/roughness coefficient values, a plot
                                     and other data.
            :rtype:                  TimeSeries object
@@ -67,6 +87,11 @@ class Shear:
                 timeseries_log_law = bw.Shear.TimeSeries(wspds, heights, calc_method='log_law',
                                                          max_plot_height=120)
 
+                # Set alpha or roughness coefficient values outside the limits to the limits
+                timeseries_power_law_limited = bw.Shear.TimeSeries(wspds, heights, shear_limits=(-0.25, 1.25))
+                timeseries_log_law_limited = bw.Shear.TimeSeries(wspds, heights, calc_method='log_law',
+                                                                 shear_limits=(0.0002, 2.0))
+
                 # Get the alpha or roughness values calculated
                 timeseries_power_law.alpha
                 timeseries_log_law.roughness
@@ -84,6 +109,7 @@ class Shear:
                 pprint.pprint(timeseries_log_law.info)
 
            """
+            lower_limit, upper_limit = Shear._validate_shear_limits(shear_limits, calc_method)
             wspds, cvg = Shear._data_prep(
                 wspds=wspds, heights=heights, min_speed=min_speed, maximise_data=maximise_data, return_raw_wspds=True
                 )
@@ -104,6 +130,10 @@ class Shear:
                                                   name='roughness_coefficient')
                 self._roughness = roughness_coefficient
 
+            if shear_limits is not None:
+                shear_values = self._alpha if calc_method == 'power_law' else self._roughness
+                clipped_count = Shear._clip_shear_values(shear_values, lower_limit, upper_limit, calc_method)
+
             self.plot = None
             if plot:
                 self.plot = Shear.Average(wspds=wspds, heights=heights, calc_method=calc_method,
@@ -113,6 +143,9 @@ class Shear:
             self.calc_method = calc_method
             self.wspds = wspds
             self.info = Shear._create_info(self, heights=heights, cvg=cvg, min_speed=min_speed)
+            if shear_limits is not None:
+                self.info['input data']['shear_limits'] = [lower_limit, upper_limit]
+                self.info['output data']['shear_limits_clipped_count'] = clipped_count
 
         @property
         def alpha(self):
@@ -726,14 +759,83 @@ class Shear:
             return Shear._apply(self, wspds=wspds, height=height, shear_to=shear_to, wdir=wdir)
 
     @staticmethod
-    def _log_roughness_scale(wspds, height, shear_to, roughness):
+    def _validate_shear_limits(shear_limits: Optional[Sequence[Optional[float]]],
+                               calc_method: str) -> Tuple[Optional[float], Optional[float]]:
+        """
+        Check the (min, max) limits for alpha or the roughness coefficient and return them.
+
+        :param shear_limits: (min, max) limits for alpha, for calc_method 'power_law', or for the roughness
+                             coefficient in metres, for calc_method 'log_law'. Either limit can be None. If None, no
+                             limits are applied.
+        :type shear_limits:  tuple(float or None, float or None) or list(float or None) or None
+        :param calc_method:  Method used for the calculation, either 'power_law' or 'log_law'.
+        :type calc_method:   str
+        :return:             The minimum and maximum limits, (None, None) if shear_limits is None.
+        :rtype:              tuple(float or None, float or None)
+        """
+        if shear_limits is None:
+            return None, None
+        if not isinstance(shear_limits, (tuple, list)) or len(shear_limits) != 2:
+            raise TypeError(f"shear_limits must be a tuple or list of two values (min, max), got: {shear_limits}")
+        for limit in shear_limits:
+            if limit is not None and (isinstance(limit, bool) or not isinstance(limit, Real) or np.isnan(limit)):
+                raise TypeError(f"shear_limits values must be numbers or None, got: {shear_limits}")
+        lower_limit, upper_limit = shear_limits
+        if lower_limit is not None and upper_limit is not None and lower_limit > upper_limit:
+            raise ValueError(f"shear_limits minimum must not be greater than the maximum, got: {shear_limits}")
+        if calc_method == 'log_law':
+            for limit in shear_limits:
+                if limit is not None and limit <= 0:
+                    raise ValueError(f"shear_limits for the roughness coefficient must be greater than 0, "
+                                     f"got: {shear_limits}")
+        return lower_limit, upper_limit
+
+    @staticmethod
+    def _clip_shear_values(shear_values: pd.Series, lower_limit: Optional[float], upper_limit: Optional[float],
+                           calc_method: str) -> dict:
+        """
+        Set alpha or roughness coefficient values outside the limits to the limits, in place, and warn how many
+        timestamps were set to each limit. A roughness coefficient of 0 or infinity, from a flat wind speed profile, is
+        limited like any other value. NaN values are left unchanged.
+
+        :param shear_values: Alpha or roughness coefficient for each timestamp.
+        :type shear_values:  pandas.Series
+        :param lower_limit:  Values below this are set to it. If None, there is no minimum.
+        :type lower_limit:   float or None
+        :param upper_limit:  Values above this are set to it. If None, there is no maximum.
+        :type upper_limit:   float or None
+        :param calc_method:  Method used for the calculation, either 'power_law' or 'log_law'.
+        :type calc_method:   str
+        :return:             Number of timestamps set to the minimum and to the maximum.
+        :rtype:              dict
+        """
+        below_min = int((shear_values < lower_limit).sum()) if lower_limit is not None else 0
+        above_max = int((shear_values > upper_limit).sum()) if upper_limit is not None else 0
+        shear_values.clip(lower=lower_limit, upper=upper_limit, inplace=True)
+        if below_min or above_max:
+            value_name = 'alpha' if calc_method == 'power_law' else 'roughness coefficient'
+            warnings.warn(f"shear_limits set the {value_name} of {below_min} timestamps to the minimum of "
+                          f"{lower_limit} and of {above_max} timestamps to the maximum of {upper_limit}.")
+        return {'below_min': below_min, 'above_max': above_max}
+
+    @staticmethod
+    def _log_roughness_scale(wspds: Union[pd.Series, float], height: float, shear_to: float,
+                             roughness: Union[pd.Series, float]) -> Union[pd.Series, float]:
         """
         Scale wind speeds using the logarithmic wind shear law.
 
+        A roughness coefficient of 0 or infinity comes from a wind speed profile that is flat between the measurement
+        heights, i.e. a fitted slope too close to zero for the roughness coefficient to be held as a float. The scale
+        factor tends to 1 as the roughness coefficient tends to 0 or infinity, so a scale factor of 1 is used for these.
+
         :param wspds: wind speeds at height z1, U1
+        :type wspds: pandas.Series or float
         :param height: z1
+        :type height: float
         :param shear_to: z2
+        :type shear_to: float
         :param roughness: z0
+        :type roughness: pandas.Series or float
         :return: Scaled wind speeds, U2
         :rtype: pandas.Series or float
 
@@ -747,7 +849,15 @@ class Shear:
                     - z2 is the upper height
                     - zo is the roughness coefficient
         """
-        scale_factor = np.log(shear_to / roughness) / (np.log(height / roughness))
+        flat_profile = (roughness == 0) | np.isinf(roughness)
+        # ln(z2/z0) written as ln(z2) - ln(z0) so that z2/z0 does not overflow for a very small z0
+        with np.errstate(divide='ignore', invalid='ignore'):
+            log_roughness = np.log(roughness)
+            scale_factor = (np.log(shear_to) - log_roughness) / (np.log(height) - log_roughness)
+        if isinstance(scale_factor, pd.Series):
+            scale_factor = scale_factor.mask(flat_profile, 1.0)
+        elif flat_profile:
+            scale_factor = 1.0
         scaled_wspds = wspds * scale_factor
 
         return scaled_wspds
