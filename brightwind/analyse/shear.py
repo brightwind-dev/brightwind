@@ -467,8 +467,7 @@ class Shear:
 
     class Average:
 
-        def __init__(self, wspds, heights, min_speed=3, calc_method='power_law', plot_both=False, max_plot_height=None,
-                     maximise_data=False):
+        def __init__(self, wspds, heights, min_speed=3, calc_method='power_law', plot_both=False, max_plot_height=None):
             """
              Calculates alpha, using the power law, or the roughness coefficient, using the log law, based on the
              average wind speeds of each supplied time series.
@@ -485,10 +484,6 @@ class Shear:
             :type calc_method: str
             :param max_plot_height: height to which the wind profile plot is extended.
             :type max_plot_height: float
-            :param maximise_data: If True, the average wind speed at each height is taken from all timestamps where at
-                                  least two wind speed readings exist, ignoring the missing heights. If False, only
-                                  timestamps where readings exist for all wind speed levels are used.
-            :type maximise_data: bool
             :return:  Average object containing calculated alpha/roughness coefficient values, a plot and other data.
             :rtype: Average object
 
@@ -524,8 +519,7 @@ class Shear:
 
             """
 
-            wspds, cvg = Shear._data_prep(wspds=wspds, heights=heights, min_speed=min_speed,
-                                          maximise_data=maximise_data)
+            wspds, cvg = Shear._data_prep(wspds=wspds, heights=heights, min_speed=min_speed)
 
             mean_wspds = wspds.mean(axis=0)
 
@@ -565,8 +559,7 @@ class Shear:
             self.wspds = wspds
             self.origin = 'Average'
             self.calc_method = calc_method
-            self.info = Shear._create_info(self, heights=heights, min_speed=min_speed, cvg=cvg,
-                                           maximise_data=maximise_data)
+            self.info = Shear._create_info(self, heights=heights, min_speed=min_speed, cvg=cvg)
 
         @property
         def alpha(self):
@@ -1297,12 +1290,7 @@ class Shear:
                 count.rename('count', inplace=True)
                 cvg = coverage(count, period='1YS').sum()
         if not return_raw_wspds:
-            if maximise_data:
-                # keep every timestamp with at least two valid heights, with the invalid heights set to NaN
-                wspds = wspds[wspds > min_speed]
-                wspds = wspds[wspds.count(axis=1) >= 2]
-            else:
-                wspds = wspds[wspds > min_speed].dropna()
+            wspds = wspds[wspds > min_speed].dropna()
         return wspds, cvg
 
     @staticmethod

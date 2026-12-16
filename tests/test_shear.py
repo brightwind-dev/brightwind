@@ -401,10 +401,6 @@ def test_time_series_plot_maximise_data():
         plot_heights = mean_line.get_ydata()
         np.testing.assert_allclose(mean_line.get_xdata(), (plot_heights / 80) ** expected_alpha)
 
-    average = bw.Shear.Average(anemometers, heights, maximise_data=True)
-    assert average.info['input data']['maximise_data'] is True
-    assert abs(average.alpha - bw.Shear._calc_power_law(maximised_means, heights)) < 1e-12
-
 
 def test_time_series_plots():
     heights = [80, 60, 40]
