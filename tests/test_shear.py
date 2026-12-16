@@ -310,7 +310,7 @@ def test_time_series_apply():
     wspd = DATA['Spd40mS']
     period = slice('2017-06-15 12:00', '2017-06-15 12:40')
     cases = [('power_law', 8.658303, 79514, [7.272863, 9.237136, 9.076239, 7.957066, 8.335099]),
-             ('log_law', 8.680348, 79030, [7.272426, 9.236304, 9.076508, 7.956999, 8.334357])]
+             ('log_law', 8.674792, 79514, [7.272426, 9.236304, 9.076508, 7.956999, 8.334357])]
     for calc_method, expected_mean, expected_count, expected_values in cases:
         shear_by_ts = bw.Shear.TimeSeries(anemometers, heights, calc_method=calc_method)
         scaled = shear_by_ts.apply(wspd, 40, 80)
@@ -374,6 +374,100 @@ def test_time_series():
     assert shear_ts_no_plot.plot is None
     assert shear_ts.plot is not None
     pd.testing.assert_series_equal(shear_ts_no_plot.roughness, roughness)
+
+
+@pytest.mark.parametrize('calc_method, shear_limits', [
+    ('power_law', (-0.25, 1.25)), ('power_law', [0.1, 0.2]), ('power_law', (None, 0.2)), ('power_law', (0.1, None)),
+    ('log_law', (0.0002, 2.0)), ('log_law', [0.01, 0.5]), ('log_law', (None, 0.5)), ('log_law', (0.01, None))])
+def test_time_series_shear_limits(calc_method, shear_limits):
+    anemometers = DATA[['Spd80mN', 'Spd60mN', 'Spd40mN']]
+    heights = [80, 60, 40]
+    wspd = DATA['Spd40mS']
+    lower_limit, upper_limit = shear_limits
+    unlimited = bw.Shear.TimeSeries(anemometers, heights, calc_method=calc_method, plot=False)
+    with pytest.warns(UserWarning, match='shear_limits set the'):
+        limited = bw.Shear.TimeSeries(anemometers, heights, calc_method=calc_method, plot=False,
+                                      shear_limits=shear_limits)
+    values = unlimited.alpha if calc_method == 'power_law' else unlimited.roughness
+    limited_values = limited.alpha if calc_method == 'power_law' else limited.roughness
+
+    # values outside the limits are set to the limits, others are unchanged and NaN stays NaN
+    pd.testing.assert_series_equal(limited_values, values.clip(lower=lower_limit, upper=upper_limit))
+    assert limited_values.isna().equals(values.isna())
+    # a roughness coefficient of 0 or infinity, from a nearly flat wind speed profile, is limited like any other value
+    if calc_method == 'log_law':
+        assert (values == 0).any() and np.isinf(values).any()
+        if lower_limit is not None:
+            assert (limited_values[values == 0] == lower_limit).all()
+        if upper_limit is not None:
+            assert (limited_values[np.isinf(values)] == upper_limit).all()
+    below_min = int((values < lower_limit).sum()) if lower_limit is not None else 0
+    above_max = int((values > upper_limit).sum()) if upper_limit is not None else 0
+    assert below_min + above_max > 0
+    assert limited.info['input data']['shear_limits'] == [lower_limit, upper_limit]
+    assert limited.info['output data']['shear_limits_clipped_count'] == {'below_min': below_min,
+                                                                         'above_max': above_max}
+
+    # apply uses the limited values
+    expected = bw.Shear.scale(wspd, 40, 80, alpha=limited_values.reindex(wspd.index)) \
+        if calc_method == 'power_law' else \
+        bw.Shear._log_roughness_scale(wspd, 40, 80, limited_values.reindex(wspd.index))
+    pd.testing.assert_series_equal(limited.apply(wspd, 40, 80), expected, check_names=False)
+
+
+def test_log_roughness_scale_flat_profile():
+    wspds = pd.Series([8.0, 8.0, 8.0, 8.0, 8.0, np.nan])
+    roughness = pd.Series([0.0, np.inf, 5e-324, 1e-300, 0.03, 0.03])
+    scaled = bw.Shear._log_roughness_scale(wspds, 10, 150, roughness)
+
+    # a roughness coefficient of 0 or infinity is a flat wind speed profile, scaled by 1
+    assert scaled[:2].to_list() == [8.0, 8.0]
+    # a very small roughness coefficient does not overflow and is scaled by a factor close to 1
+    np.testing.assert_allclose(scaled[2:4], 8 * (np.log(150) - np.log(roughness[2:4])) /
+                               (np.log(10) - np.log(roughness[2:4])), rtol=1e-12)
+    assert scaled[2:4].between(8.0, 8.04).all()
+    assert scaled[4] == pytest.approx(8 * np.log(150 / 0.03) / np.log(10 / 0.03), abs=1e-12)
+    assert np.isnan(scaled[5])
+    # also with a single roughness coefficient
+    assert bw.Shear.scale(pd.Series([8.0]), 40, 80, roughness=0.0, calc_method='log_law').to_list() == [8.0]
+    assert bw.Shear.scale(pd.Series([8.0]), 40, 80, roughness=np.inf, calc_method='log_law').to_list() == [8.0]
+    assert bw.Shear.scale(pd.Series([8.0]), 40, 80, roughness=0.03, calc_method='log_law').to_list() == \
+        pytest.approx([8 * np.log(80 / 0.03) / np.log(40 / 0.03)], abs=1e-12)
+
+
+@pytest.mark.parametrize('calc_method', ['power_law', 'log_law'])
+def test_time_series_shear_limits_none(calc_method):
+    anemometers = DATA[['Spd80mN', 'Spd60mN', 'Spd40mN']]
+    heights = [80, 60, 40]
+    default = bw.Shear.TimeSeries(anemometers, heights, calc_method=calc_method, plot=False)
+    no_limits = bw.Shear.TimeSeries(anemometers, heights, calc_method=calc_method, plot=False, shear_limits=None)
+    no_limit_values = bw.Shear.TimeSeries(anemometers, heights, calc_method=calc_method, plot=False,
+                                          shear_limits=(None, None))
+    values = default.alpha if calc_method == 'power_law' else default.roughness
+    for shear_ts in [no_limits, no_limit_values]:
+        pd.testing.assert_series_equal(shear_ts.alpha if calc_method == 'power_law' else shear_ts.roughness, values)
+    assert 'shear_limits' not in no_limits.info['input data']
+    assert no_limit_values.info['output data']['shear_limits_clipped_count'] == {'below_min': 0, 'above_max': 0}
+
+
+@pytest.mark.parametrize('calc_method, shear_limits, error, message', [
+    ('power_law', 0.2, TypeError, 'tuple or list of two values'),
+    ('log_law', 0.2, TypeError, 'tuple or list of two values'),
+    ('power_law', (0.1, 0.2, 0.3), TypeError, 'tuple or list of two values'),
+    ('log_law', (0.1, 0.2, 0.3), TypeError, 'tuple or list of two values'),
+    ('power_law', ('0.1', 0.2), TypeError, 'must be numbers or None'),
+    ('log_law', (0.1, '2'), TypeError, 'must be numbers or None'),
+    ('power_law', (True, 0.2), TypeError, 'must be numbers or None'),
+    ('log_law', (np.nan, 2.0), TypeError, 'must be numbers or None'),
+    ('power_law', (0.5, 0.2), ValueError, 'must not be greater than the maximum'),
+    ('log_law', (2.0, 0.5), ValueError, 'must not be greater than the maximum'),
+    ('log_law', (0, 2.0), ValueError, 'must be greater than 0'),
+    ('log_law', (None, -1), ValueError, 'must be greater than 0')])
+def test_time_series_shear_limits_errors(calc_method, shear_limits, error, message):
+    anemometers = DATA[['Spd80mN', 'Spd60mN', 'Spd40mN']][:100]
+    with pytest.raises(error, match=message):
+        bw.Shear.TimeSeries(anemometers, [80, 60, 40], calc_method=calc_method, plot=False,
+                            shear_limits=shear_limits)
 
 
 def test_scale():
