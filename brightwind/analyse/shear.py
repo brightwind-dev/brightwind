@@ -6,8 +6,7 @@ from math import e
 from brightwind.analyse import plot as bw_plt
 from brightwind.transform import transform as tf
 # noinspection PyProtectedMember
-from brightwind.analyse.analyse import dist_by_dir_sector, coverage, _convert_df_to_series, \
-    _get_direction_binned_series
+from brightwind.analyse.analyse import dist_by_dir_sector, coverage, _convert_df_to_series
 import re
 import warnings
 
@@ -24,7 +23,7 @@ class Shear:
     class TimeSeries:
 
         def __init__(self, wspds, heights, min_speed=3, calc_method='power_law', max_plot_height=None,
-                     maximise_data=False, plot_reference_height=None, plot_inner_range=None):
+                     maximise_data=False, plot=True, plot_reference_height=None, plot_inner_range=None):
             """
             Calculates alpha, using the power law, or the roughness coefficient, using the log law, for each timestamp
             of a wind series.
@@ -52,9 +51,20 @@ class Shear:
            :param max_plot_height:  Height to which the wind profile plot is extended.
            :type max_plot_height:   float
            :param maximise_data:    If 'maximise_data' is True, calculations will be carried out on all data where at
-                                    least two wind speed readings exist for a timestamp. If False, calculations will
-                                    only be carried out on timestamps where readings exist for all wind speed levels.
+                                    least two different heights have wind speed readings for a timestamp. If False,
+                                    calculations will only be carried out on timestamps where readings exist for all
+                                    wind speed levels.
+                                    Note that with True, each timestamp is fitted to whichever heights are valid at
+                                    that timestamp, so different timestamps can use different height ranges. As shear
+                                    changes with height, if the top anemometer is often missing the results will be
+                                    weighted towards shear at lower heights, which could bias wind speeds scaled to
+                                    hub height using apply(). Check 'height_combinations' to see which heights were
+                                    used together and how often.
            :type maximise_data:     bool
+           :param plot:             If True (default), the profile and distribution plots are generated. If False, no
+                                    plots are generated and the 'plot' and 'plot_dist' attributes are None, which saves
+                                    time on large datasets.
+           :type plot:              bool
            :param plot_reference_height: Height to which the wind speeds in the profile plot are normalised. Default
                                     is None, where the highest measurement height is used.
            :type plot_reference_height: float or None
@@ -99,6 +109,10 @@ class Shear:
                 timeseries_power_law.wspds
                 timeseries_log_law.wspds
 
+                # View which heights were used together, with the mean alpha or median roughness for each
+                timeseries_power_law.height_combinations
+                timeseries_log_law.height_combinations
+
                 # View other information
                 pprint.pprint(timeseries_power_law.info)
                 pprint.pprint(timeseries_log_law.info)
@@ -108,14 +122,16 @@ class Shear:
                 wspds=wspds, heights=heights, min_speed=min_speed, maximise_data=maximise_data, return_raw_wspds=True
                 )
             valid_heights = (wspds > min_speed) & wspds.notna()
+            valid_by_height = Shear._valid_by_height(valid_heights, heights)
             if maximise_data:
-                # use every timestamp with at least two valid heights, fitting to only the valid heights
-                valid_mask = valid_heights.sum(axis=1) >= 2
+                # use every timestamp with at least two different valid heights, fitting to only the valid heights
+                valid_mask = valid_by_height.sum(axis=1) >= 2
                 fit_mask = valid_heights.loc[valid_mask].values
+                valid_wspds = wspds.loc[valid_mask].where(valid_heights.loc[valid_mask]).values
             else:
                 valid_mask = valid_heights.all(axis=1)
                 fit_mask = None
-            valid_wspds = wspds.loc[valid_mask].where(valid_heights.loc[valid_mask]).values
+                valid_wspds = wspds.loc[valid_mask].values
             log_heights = np.log(np.asarray(heights, dtype=float))
 
             if calc_method == 'power_law':
@@ -134,14 +150,19 @@ class Shear:
             else:
                 raise ValueError("Please enter a valid calculation method, either 'power_law' or 'log_law'.")
 
-            self.plot, self.plot_dist = Shear._time_series_plots(
-                valid_wspds, heights, slope, intercept, wspds.index[valid_mask], calc_method=calc_method,
-                max_plot_height=max_plot_height,
-                reference_height=plot_reference_height, inner_range=plot_inner_range)
+            self.plot, self.plot_dist = None, None
+            if plot:
+                self.plot, self.plot_dist = Shear._time_series_plots(
+                    valid_wspds, heights, slope, intercept, wspds.index[valid_mask], calc_method=calc_method,
+                    max_plot_height=max_plot_height, reference_height=plot_reference_height,
+                    inner_range=plot_inner_range)
 
             self.origin = 'TimeSeries'
             self.calc_method = calc_method
             self.wspds = wspds
+            shear = self._alpha if calc_method == 'power_law' else self._roughness
+            self.height_combinations = Shear._height_combinations(valid_by_height.loc[valid_mask],
+                                                                  shear.loc[valid_mask], calc_method)
             self.info = Shear._create_info(self, heights=heights, cvg=cvg, min_speed=min_speed,
                                            maximise_data=maximise_data)
 
@@ -166,7 +187,8 @@ class Shear:
            :type height: float
            :param shear_to: height to which wspds should be scaled to.
            :type shear_to: float
-           :return: a pandas.Series of the scaled wind speeds.
+           :return: a pandas.Series of the scaled wind speeds for every timestamp of wspds, sorted by time.
+                    NaN where the wind speed can't be scaled.
            :rtype: pandas.Series
 
             **Example Usage**
@@ -174,7 +196,7 @@ class Shear:
                 import brightwind as bw
 
                 # Load anemometer data to calculate exponents
-                data = bw.load_csv(C:\\Users\\Stephen\\Documents\\Analysis\\demo_data)
+                data = bw.load_csv(bw.demo_datasets.demo_data)
                 anemometers = data[['Spd80mS', 'Spd60mS','Spd40mS']]
                 heights = [80, 60, 40]
 
@@ -427,7 +449,7 @@ class Shear:
                 import brightwind as bw
 
                 # Load anemometer data to calculate exponents
-                data = bw.load_csv(C:\\Users\\Stephen\\Documents\\Analysis\\demo_data)
+                data = bw.load_csv(bw.demo_datasets.demo_data)
                 anemometers = data[['Spd80mS', 'Spd60mS','Spd40mS']]
                 heights = [80, 60, 40]
 
@@ -476,7 +498,7 @@ class Shear:
                 import pprint
 
                 # Load anemometer data to calculate exponents
-                data = bw.load_csv(C:\\Users\\Stephen\\Documents\\Analysis\\demo_data)
+                data = bw.load_csv(bw.demo_datasets.demo_data)
                 anemometers = data[['Spd80mS', 'Spd60mS','Spd40mS']]
                 heights = [80, 60, 40]
 
@@ -574,7 +596,7 @@ class Shear:
                 import brightwind as bw
 
                 # Load anemometer data to calculate exponents
-                data = bw.load_csv(C:\\Users\\Stephen\\Documents\\Analysis\\demo_data)
+                data = bw.load_csv(bw.demo_datasets.demo_data)
                 anemometers = data[['Spd80mS', 'Spd60mS','Spd40mS']]
                 heights = [80, 60, 40]
 
@@ -627,7 +649,7 @@ class Shear:
                 import pprint
 
                 # Load anemometer data to calculate exponents
-                data = bw.load_csv(C:\\Users\\Stephen\\Documents\\Analysis\\demo_data)
+                data = bw.load_csv(bw.demo_datasets.demo_data)
                 anemometers = data[['Spd80mS', 'Spd60mS','Spd40mS']]
                 heights = [80, 60, 40]
                 directions = data['Dir78mS']
@@ -665,21 +687,19 @@ class Shear:
 
             wdir = _convert_df_to_series(wdir)
 
-            # bin directions once and get the mean wind speed and count per sector for all heights together
-            direction_binned_series, sector_labels, sectors, _, _ = _get_direction_binned_series(
-                sectors, wdir.dropna(), direction_bin_array)
-            binned_wspds = pd.concat([wspds, direction_binned_series], axis=1, join='inner')
-            grouped_wspds = binned_wspds.groupby('direction_bin')[list(wspds.columns)]
-            sector_nums = range(1, sectors + 1)
-            mean_wspds_df = grouped_wspds.mean().reindex(sector_nums, fill_value=0.0)
-            count_df = grouped_wspds.count().reindex(sector_nums, fill_value=0).mean(axis=1)
-            mean_wspds_df.index = count_df.index = list(sector_labels)
+            # mean wind speed and count per sector at each height, without drawing the rose plots
+            sector_dists = {}
+            for aggregation_method in ['mean', 'count']:
+                sector_dists[aggregation_method] = pd.concat(
+                    [dist_by_dir_sector(wspds[col], wdir, sectors=sectors, aggregation_method=aggregation_method,
+                                        direction_bin_array=direction_bin_array, return_data=True, plot=False)[1]
+                     for col in wspds.columns], axis=1, keys=wspds.columns)
+            mean_wspds_df = sector_dists['mean']
+            count_df = sector_dists['count'].mean(axis=1)
 
-            wind_rose_plot, wind_rose_dist = dist_by_dir_sector(wspds.iloc[:, 0], wdir,
-                                                                direction_bin_array=direction_bin_array,
-                                                                sectors=sectors,
-                                                                direction_bin_labels=direction_bin_labels,
-                                                                return_data=True)
+            _, wind_rose_dist = dist_by_dir_sector(wspds.iloc[:, 0], wdir, direction_bin_array=direction_bin_array,
+                                                   sectors=sectors, direction_bin_labels=direction_bin_labels,
+                                                   return_data=True, plot=False)
             if calc_method == 'power_law':
 
                 alpha = mean_wspds_df.apply(Shear._calc_power_law, heights=heights, return_coeff=False, axis=1)
@@ -744,7 +764,7 @@ class Shear:
                 import brightwind as bw
 
                 # Load anemometer data to calculate exponents
-                data = bw.load_csv(C:\\Users\\Stephen\\Documents\\Analysis\\demo_data)
+                data = bw.load_csv(bw.demo_datasets.demo_data)
                 anemometers = data[['Spd80mS', 'Spd60mS']]
                 heights = [80, 60]
                 directions = data[['Dir78mS']]
@@ -1109,19 +1129,14 @@ class Shear:
         result = pd.Series([], dtype='float64')
 
         if self.origin == 'TimeSeries':
-
+            # keep every timestamp of the input, the scaled wind speed is NaN where it can't be scaled
+            wspds = wspds.sort_index()
             if self.calc_method == 'power_law':
-                df = pd.concat([wspds, self.alpha], axis=1).dropna()
-                scaled_wspds = Shear._scale(wspds=df.iloc[:, 0], height=height, shear_to=shear_to,
-                                            calc_method='power_law', alpha=df.iloc[:, 1])
-
+                result = Shear._scale(wspds=wspds, height=height, shear_to=shear_to, calc_method='power_law',
+                                      alpha=self.alpha.reindex(wspds.index))
             else:
-                df = pd.concat([wspds, self.roughness], axis=1).dropna()
-                scaled_wspds = Shear._scale(wspds=df.iloc[:, 0], height=height, shear_to=shear_to,
-                                            calc_method=self.calc_method,
-                                            roughness=self._roughness, origin=self.origin)
-
-            result = scaled_wspds.dropna()
+                result = Shear._scale(wspds=wspds, height=height, shear_to=shear_to, calc_method=self.calc_method,
+                                      roughness=self._roughness.reindex(wspds.index), origin=self.origin)
 
         if self.origin == 'TimeOfDay':
 
@@ -1272,13 +1287,12 @@ class Shear:
             Shear._unequal_wspd_heights_error_msg(wspds, heights)
 
         cvg = None
-        Shear._valid_wsp_data_error_msg(wspds, min_speed, maximise_data=maximise_data)
+        Shear._valid_wsp_data_error_msg(wspds, min_speed, maximise_data=maximise_data, heights=heights)
         if isinstance(wspds.index, pd.DatetimeIndex):
             if maximise_data is False:
                 cvg = coverage(wspds[wspds > min_speed].dropna(), period='1YS').sum().iloc[1]
             else:
-                _wspds = wspds[wspds > min_speed]
-                count = _wspds.count(axis=1)
+                count = Shear._count_valid_heights(wspds > min_speed, heights)
                 count = count[count >= 2]
                 count.rename('count', inplace=True)
                 cvg = coverage(count, period='1YS').sum()
@@ -1298,12 +1312,73 @@ class Shear:
                          str(len(heights)) + ' height(s) were given.')
 
     @staticmethod
-    def _valid_wsp_data_error_msg(wspds, min_speed, maximise_data=False):
+    def _valid_by_height(valid_wspds, heights):
+        """
+        Find which heights have a valid wind speed at each timestamp. A height is valid if any of the wind speeds
+        measured at that height are valid.
+
+        :param valid_wspds: Boolean DataFrame, True where the wind speed is valid.
+        :type valid_wspds:  pandas.DataFrame
+        :param heights:     Height of each column of valid_wspds.
+        :type heights:      list
+        :return:            Boolean DataFrame with one column per different height, in ascending order.
+        :rtype:             pandas.DataFrame
+        """
+        heights = np.asarray(heights)
+        valid = valid_wspds.values
+        return pd.DataFrame({height: valid[:, heights == height].any(axis=1) for height in np.unique(heights)},
+                            index=valid_wspds.index)
+
+    @staticmethod
+    def _count_valid_heights(valid_wspds, heights):
+        """
+        Count the number of different heights with a valid wind speed at each timestamp. Wind speeds measured at the
+        same height only count once.
+
+        :param valid_wspds: Boolean DataFrame, True where the wind speed is valid.
+        :type valid_wspds:  pandas.DataFrame
+        :param heights:     Height of each column of valid_wspds.
+        :type heights:      list
+        :return:            The number of different valid heights at each timestamp.
+        :rtype:             pandas.Series
+        """
+        return Shear._valid_by_height(valid_wspds, heights).sum(axis=1)
+
+    @staticmethod
+    def _height_combinations(valid_by_height, shear, calc_method):
+        """
+        Summarise which combinations of heights were used to calculate shear, how often each was used and the mean
+        alpha or median roughness coefficient calculated from each.
+
+        :param valid_by_height: Boolean DataFrame with one column per height, True where that height was used, for
+                                each timestamp shear was calculated for.
+        :type valid_by_height:  pandas.DataFrame
+        :param shear:           Alpha or roughness coefficient for the same timestamps.
+        :type shear:            pandas.Series
+        :param calc_method:     Either 'power_law' or 'log_law'.
+        :type calc_method:      str
+        :return:                One row per combination of heights, most used first, with a True/False column for
+                                each height and columns for the count, percentage of timestamps and the mean alpha
+                                or median roughness coefficient.
+        :rtype:                 pandas.DataFrame
+        """
+        combinations = valid_by_height.rename(columns=lambda height: f'{height:g} m')
+        grouped = shear.groupby([combinations[col] for col in combinations.columns])
+        table = grouped.size().rename('count').to_frame()
+        table['percent'] = (100 * table['count'] / table['count'].sum()).round(1)
+        if calc_method == 'power_law':
+            table['mean_alpha'] = grouped.mean()
+        else:
+            table['median_roughness'] = grouped.median()
+        return table.sort_values('count', ascending=False).reset_index()
+
+    @staticmethod
+    def _valid_wsp_data_error_msg(wspds, min_speed, maximise_data=False, heights=None):
         if maximise_data:
-            # only need at least two valid heights at some timestamp
-            if (wspds.notna().sum(axis=1) >= 2).sum() == 0:
+            # only need at least two different valid heights at some timestamp
+            if (Shear._count_valid_heights(wspds.notna(), heights) >= 2).sum() == 0:
                 raise ValueError("There is no valid data within the dataset provided to calculate the shear.")
-            if ((wspds > min_speed).sum(axis=1) >= 2).sum() == 0:
+            if (Shear._count_valid_heights(wspds > min_speed, heights) >= 2).sum() == 0:
                 raise ValueError(f"There is no valid data above {min_speed} m/s within the dataset provided to "
                                  f"calculate the shear.")
             return
@@ -1364,7 +1439,9 @@ class Shear:
             output_data['alpha'] = self.alpha
         if self.calc_method == 'log_law':
             output_data['roughness'] = self.roughness
-            
+        if self.origin == 'TimeSeries':
+            output_data['height_combinations'] = self.height_combinations
+
         info['input data'] = input_data
         info['output data'] = output_data
 
