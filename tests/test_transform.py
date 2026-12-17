@@ -1206,3 +1206,80 @@ def test_scale_wind_speed():
     df = pd.DataFrame({'Spd_100m': [0.5, 1.2], 'Spd_101m': [3, 4], 'c': ['a', 'b']})
     result_df = pd.DataFrame({'Spd_100m': [1.0, 2.4], 'Spd_101m': [6, 8], 'c': ['a', 'b']})
     assert result_df.equals(bw.scale_wind_speed(df, 2))
+
+
+def test_adjust_sensitivity_single_value():
+    assert bw.adjust_sensitivity(100.0, 10.0, 12.0) == 120.0
+
+
+def test_adjust_sensitivity_series_and_df():
+    irrad_series = pd.Series([100.0, 200.0, np.nan])
+    expected_series = pd.Series([120.0, 240.0, np.nan])
+    assert bw.adjust_sensitivity(irrad_series, 10.0, 12.0).equals(expected_series)
+
+    irrad_df = pd.DataFrame({'GHI': [100.0, 200.0, np.nan]})
+    expected_df = pd.DataFrame({'GHI': [120.0, 240.0, np.nan]})
+    assert bw.adjust_sensitivity(irrad_df, 10.0, 12.0).equals(expected_df)
+
+
+def test_adjust_sensitivity_arg_type_errors():
+    with pytest.raises(TypeError):
+        bw.adjust_sensitivity(100.0, '10.0', 12.0)
+    with pytest.raises(TypeError):
+        bw.adjust_sensitivity(100.0, 10.0, '12.0')
+    with pytest.raises(TypeError):
+        bw.adjust_sensitivity('100.0', 10.0, 12.0)
+
+
+def test_apply_irradiance_sensitivity_adj():
+    idx = pd.date_range('2020-01-01', periods=4, freq='10min')
+    df = pd.DataFrame({
+        'GHI_1': [100.0, 200.0, 300.0, 400.0],
+        'GHI_equal': [50.0, 60.0, 70.0, 80.0],
+        'GHI_none': [10.0, 20.0, 30.0, 40.0],
+    }, index=idx)
+
+    measurements = [
+        {
+            'name': 'GHI_1',
+            'measurement_type_id': 'global_horizontal_irradiance',
+            'date_from': '2020-01-01 00:10:00',
+            'date_to': '2020-01-01 00:20:00',
+            'logger_measurement_config.sensitivity': 10.0,
+            'calibration.sensitivity': 12.0,
+        },
+        {
+            'name': 'GHI_equal',
+            'measurement_type_id': 'global_horizontal_irradiance',
+            'date_from': '2020-01-01 00:00:00',
+            'date_to': '2020-01-01 00:30:00',
+            'logger_measurement_config.sensitivity': 10.0,
+            'calibration.sensitivity': 10.0,
+        },
+        {
+            'name': 'GHI_none',
+            'measurement_type_id': 'global_horizontal_irradiance',
+            'date_from': '2020-01-01 00:00:00',
+            'date_to': '2020-01-01 00:30:00',
+            'logger_measurement_config.sensitivity': 10.0,
+            'calibration.sensitivity': None,
+        },
+    ]
+
+    adj_df = bw.apply_irradiance_sensitivity_adj(df, measurements)
+    expected_ghi_1 = pd.Series([100.0, 240.0, 360.0, 400.0], index=idx, name='GHI_1')
+    assert adj_df['GHI_1'].equals(expected_ghi_1)
+    assert adj_df['GHI_equal'].equals(df['GHI_equal'])
+    assert adj_df['GHI_none'].equals(df['GHI_none'])
+
+    adj_series = bw.apply_irradiance_sensitivity_adj(df['GHI_1'], [measurements[0]])
+    assert isinstance(adj_series, pd.Series)
+    assert adj_series.equals(expected_ghi_1)
+
+    with pytest.raises(ValueError):
+        bw.apply_irradiance_sensitivity_adj(df, [])
+    with pytest.raises(ValueError):
+        bw.apply_irradiance_sensitivity_adj(
+            df, [{'name': 'Spd80mS', 'measurement_type_id': 'wind_speed'}]
+        )
+
