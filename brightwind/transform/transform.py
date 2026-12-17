@@ -22,6 +22,8 @@ __all__ = ['average_data_by_period',
            'selective_avg',
            'offset_timestamps',
            'apply_wspd_slope_offset_adj',
+           'adjust_sensitivity',
+           'apply_irradiance_sensitivity_adj',
            'apply_device_orientation_offset']
 
 _warned_a = False  # warning for pandas 'A' frequency string so only shows once
@@ -1293,6 +1295,143 @@ def apply_wspd_slope_offset_adj(data, measurements, inplace=False, apply_to_rela
         df = df[df.columns[0]]
     return df
 
+
+def adjust_sensitivity(irrad, current_sen, new_sen):
+    """
+    Adjust irradiance values that were recorded with a logger sensitivity to a new calibration sensitivity.
+    Can take either a single irradiance value or a pandas DataFrame/Series.
+
+    :param irrad:       The irradiance value, DataFrame or Series to be adjusted.
+    :type irrad:        float or pd.DataFrame or pd.Series
+    :param current_sen: The current sensitivity that was applied to record the irradiance.
+    :type current_sen:  float
+    :param new_sen:     The new desired sensitivity to adjust the irradiance by.
+    :type new_sen:      float
+    :return:            The adjusted irradiance as a single value, pandas DataFrame or pandas Series.
+    """
+    try:
+        return new_sen * (irrad / current_sen)
+    except TypeError as type_error:
+        for arg_value in [current_sen, new_sen]:
+            if not utils.is_float_or_int(arg_value):
+                raise TypeError("argument '" + str(arg_value) + "' is not of data type number")
+        if not utils.is_float_or_int(irrad):
+            if type(irrad) == pd.DataFrame and (irrad.dtypes == object).any():
+                raise TypeError('some values in the DataFrame are not of data type number')
+            elif type(irrad) == pd.Series and (irrad.dtypes == object):
+                raise TypeError('some values in the Series are not of data type number')
+            raise TypeError('irrad argument is not of data type number')
+        raise type_error
+    except Exception as error:
+        raise error
+
+
+def apply_irradiance_sensitivity_adj(data, measurements, inplace=False):
+    """
+    Automatically apply irradiance calibration sensitivity adjustments to the timeseries data when the
+    calibration sensitivity differs from the logger programmed sensitivity. The sensitivity information for
+    each measurement and time period is contained in the measurements instance from bw.MeasurementStation.
+
+    This uses the brightwind 'adjust_sensitivity()' function to apply the actual adjustment to the data.
+
+    Note: Be careful not to run this more than once in an assessment, when using inplace=True, as it will
+          apply the adjustment again.
+
+    :param data:         Timeseries data.
+    :type data:          pd.DataFrame or pd.Series
+    :param measurements: Measurement information extracted from a WRA Data Model using bw.MeasurementStation
+    :type measurements:  list or dict or _Measurements
+    :param inplace:      If True, the original data is modified in place. If False, the original data will not
+                         be touched and instead a new DataFrame containing the adjusted data is returned.
+    :type inplace:       bool
+    :return:             Data with adjusted irradiance measurements.
+    :rtype:              pd.DataFrame or pd.Series
+    """
+    solar_properties = []
+    for meas_type in [
+        'global_horizontal_irradiance',
+        'global_tilted_irradiance',
+        'direct_normal_irradiance',
+        'diffuse_horizontal_irradiance',
+        'albedo'
+    ]:
+        solar_properties.extend(_get_consistent_properties_format(measurements, meas_type))
+
+    if not solar_properties:
+        raise ValueError(
+            "No irradiance measurements found in the 'measurements' input. "
+            "No sensitivity adjustments can be applied."
+        )
+
+    data = data.copy(deep=True) if inplace is False else data
+    df = pd.DataFrame(data) if type(data) == pd.Series else data
+
+    for sol_prop in solar_properties:
+        name = sol_prop['name']
+        if name not in df.columns:
+            print(
+                f"Irradiance measurement {utils.bold(name)} reported in the 'measurements' input "
+                "not found in the data.\n"
+            )
+            continue
+
+        date_to = sol_prop.get('date_to')
+        date_from = sol_prop.get('date_from')
+        date_to_txt = 'the end of dataset' if (date_to is None or date_to == DATE_INSTEAD_OF_NONE) else date_to
+
+        variables = {
+            'logger_sen': 'logger_measurement_config.sensitivity',
+            'cal_sen': 'calibration.sensitivity'
+        }
+        none_variables = [v for v in variables.values() if sol_prop.get(v) is None]
+
+        if none_variables:
+            print(
+                "{} has {} value set as None. Sensitivity adjustment can't be applied "
+                "from {} to {}.\n".format(
+                    utils.bold(name),
+                    utils.bold(', '.join(none_variables)),
+                    utils.bold(date_from),
+                    utils.bold(date_to_txt)
+                )
+            )
+        else:
+            logger_sen = sol_prop[variables['logger_sen']]
+            cal_sen = sol_prop[variables['cal_sen']]
+            if float(logger_sen) != float(cal_sen):
+                try:
+                    df.loc[date_from:date_to, name] = adjust_sensitivity(
+                        df.loc[date_from:date_to, name],
+                        current_sen=float(logger_sen),
+                        new_sen=float(cal_sen)
+                    )
+                    print(
+                        "{} has sensitivity adjustment applied from {} to {}.\n".format(
+                            utils.bold(name),
+                            utils.bold(date_from),
+                            utils.bold(date_to_txt)
+                        )
+                    )
+                except TypeError:
+                    print(
+                        "{} has TypeError with logger or calibration sensitivity values. Skipping.\n".format(
+                            utils.bold(name)
+                        )
+                    )
+                except Exception as error_msg:
+                    print(error_msg)
+            else:
+                print(
+                    f"{utils.bold(name)} logger sensitivity is equal to calibration sensitivity from "
+                    f"{utils.bold(date_from)} to {utils.bold(date_to_txt)}. No adjustment applied.\n"
+                )
+
+    if type(data) == pd.Series:
+        if inplace:
+            data[:] = df[df.columns[0]]
+        df = df[df.columns[0]]
+    return df
+           
 
 def scale_wind_speed(spd: Union[pd.Series, pd.DataFrame, float, int],
                      scale_factor: Union[int, float]
