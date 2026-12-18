@@ -128,7 +128,7 @@ class Shear:
             another for each matching timestamp.
 
             Timestamps where this object has no valid alpha or roughness coefficient are NaN in the output, unless
-            fill_with is given, and a warning gives how many. These are timestamps where too few wind speeds were valid
+            fill_with is given, and a message gives how many. These are timestamps where too few wind speeds were valid
             to calculate shear, or outside the period the shear was calculated for. If height equals shear_to, wspds is
             returned unchanged.
 
@@ -182,10 +182,10 @@ class Shear:
                     # scale the timestamps without a valid time series shear using the fill_with shear instead
                     scaled[no_shear] = fill_with.apply(wspds[no_shear], height, shear_to)
                 else:
-                    warnings.warn(f"{no_shear.sum()} of {wspds.notna().sum()} timestamps of '{scaled.name}' wind speed "
-                                  f"({100 * no_shear.sum() / wspds.notna().sum():.1f}%) have no valid time series "
-                                  f"shear and are NaN in the output. Use 'fill_with' to scale these using a "
-                                  f"Shear.Average or Shear.TimeOfDay object.", UserWarning, stacklevel=2)
+                    print(f"{no_shear.sum()} of {wspds.notna().sum()} timestamps of '{scaled.name}' wind speed "
+                          f"({100 * no_shear.sum() / wspds.notna().sum():.1f}%) have no valid time series "
+                          f"shear and are NaN in the output. Use 'fill_with' to scale these using a "
+                          f"Shear.Average or Shear.TimeOfDay object.")
             return scaled
 
     class TimeOfDay:
@@ -408,7 +408,7 @@ class Shear:
         def apply(self, wspds, height, shear_to):
             """
             Applies shear calculated to a wind speed time series by time of day (and optionally by month) to scale
-            wind speed from one height to another.
+            wind speed from one height to another. If height equals shear_to, wspds is returned unchanged.
 
            :param self: TimeOfDay object to use when applying shear to the data.
            :type self: TimeOfDay object
@@ -549,6 +549,7 @@ class Shear:
         def apply(self, wspds, height, shear_to):
             """
             Applies average shear calculated to a wind speed time series to scale wind speed from one height to another.
+            If height equals shear_to, wspds is returned unchanged.
 
            :param self: Average object to use when applying shear to the data.
            :type self: Average object
@@ -713,7 +714,7 @@ class Shear:
         def apply(self, wspds, wdir, height, shear_to):
             """
             Applies shear calculated to a wind speed time series by wind direction to scale
-            wind speed from one height to another.
+            wind speed from one height to another. If height equals shear_to, wspds is returned unchanged.
 
             :param self: BySector object to use when applying shear to the data
             :type self: BySector object

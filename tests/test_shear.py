@@ -1,5 +1,4 @@
 import pytest
-import warnings
 import brightwind as bw
 import numpy as np
 import pandas as pd
@@ -337,7 +336,7 @@ def test_time_series_apply():
     assert scaled['2016-06-01':'2016-12-31'].notna().any()
 
 
-def test_time_series_apply_fill_with():
+def test_time_series_apply_fill_with(capsys):
     anemometers = DATA[['Spd80mN', 'Spd60mN', 'Spd40mN']]
     heights = [80, 60, 40]
     wspd = DATA['Spd40mS']
@@ -345,22 +344,20 @@ def test_time_series_apply_fill_with():
     for calc_method in ['power_law', 'log_law']:
         shear_by_ts = bw.Shear.TimeSeries(anemometers['2016-06-01':'2016-12-31'], heights, calc_method=calc_method,
                                           plot=False)
-        with pytest.warns(UserWarning, match="have no valid time series shear") as record:
-            unfilled = shear_by_ts.apply(wspd, 40, 80)
+        capsys.readouterr()
+        unfilled = shear_by_ts.apply(wspd, 40, 80)
+        printed = capsys.readouterr().out
         no_shear = unfilled.isna() & wspd.notna()
         assert no_shear.sum() > 0
-        message = [str(w.message) for w in record if 'fill_with' in str(w.message)]
-        assert message == [f"{no_shear.sum()} of {wspd.notna().sum()} timestamps of 'Spd40mS_scaled_to_80m' wind speed "
+        assert printed == (f"{no_shear.sum()} of {wspd.notna().sum()} timestamps of 'Spd40mS_scaled_to_80m' wind speed "
                            f"({100 * no_shear.sum() / wspd.notna().sum():.1f}%) have no valid time series shear and "
                            f"are NaN in the output. Use 'fill_with' to scale these using a Shear.Average or "
-                           f"Shear.TimeOfDay object."]
+                           f"Shear.TimeOfDay object.\n")
         for fill_obj in [bw.Shear.Average(anemometers, heights, calc_method=calc_method),
                          bw.Shear.TimeOfDay(anemometers, heights, calc_method=calc_method)]:
-            with warnings.catch_warnings(record=True) as record:
-                warnings.simplefilter('always')
-                filled = shear_by_ts.apply(wspd, 40, 80, fill_with=fill_obj)
-            # no warning when the timestamps are filled
-            assert not [w for w in record if 'fill_with' in str(w.message)]
+            filled = shear_by_ts.apply(wspd, 40, 80, fill_with=fill_obj)
+            # no message when the timestamps are filled
+            assert 'fill_with' not in capsys.readouterr().out
             assert filled.index.equals(wspd.index)
             assert filled.name == 'Spd40mS_scaled_to_80m'
             # time series shear is used where it is valid and the fill_with shear everywhere else
