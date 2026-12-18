@@ -182,10 +182,10 @@ class Shear:
                     # scale the timestamps without a valid time series shear using the fill_with shear instead
                     scaled[no_shear] = fill_with.apply(wspds[no_shear], height, shear_to)
                 else:
-                    warnings.warn(f"Warning: {no_shear.sum()} of {wspds.notna().sum()} wind speeds "
+                    warnings.warn(f"{no_shear.sum()} of {wspds.notna().sum()} timestamps of '{scaled.name}' wind speed "
                                   f"({100 * no_shear.sum() / wspds.notna().sum():.1f}%) have no valid time series "
                                   f"shear and are NaN in the output. Use 'fill_with' to scale these using a "
-                                  f"Shear.Average or Shear.TimeOfDay object.")
+                                  f"Shear.Average or Shear.TimeOfDay object.", UserWarning, stacklevel=2)
             return scaled
 
     class TimeOfDay:

@@ -350,7 +350,7 @@ def test_time_series_apply_fill_with():
         no_shear = unfilled.isna() & wspd.notna()
         assert no_shear.sum() > 0
         message = [str(w.message) for w in record if 'fill_with' in str(w.message)]
-        assert message == [f"Warning: {no_shear.sum()} of {wspd.notna().sum()} wind speeds "
+        assert message == [f"{no_shear.sum()} of {wspd.notna().sum()} timestamps of 'Spd40mS_scaled_to_80m' wind speed "
                            f"({100 * no_shear.sum() / wspd.notna().sum():.1f}%) have no valid time series shear and "
                            f"are NaN in the output. Use 'fill_with' to scale these using a Shear.Average or "
                            f"Shear.TimeOfDay object."]
