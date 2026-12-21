@@ -2454,7 +2454,7 @@ def plot_shear_time_series_profile(wspds, heights, slope, intercept, calc_method
     ax.set_xlim(x_min - x_pad, x_max + x_pad)
     ax.set_ylim(0, max(plot_heights) + 10)
     ax.grid()
-    ax.legend(loc='lower right')
+    ax.legend(loc='upper left')
     plt.close(fig)
     return fig
 
@@ -2464,7 +2464,8 @@ def plot_shear_time_series_dist(data, bin_width=0.05, x_label=None, wtg_spec_inn
     """
     Plot the frequency distribution of the shear values calculated for each timestamp, as used by
     `Shear.TimeSeries`. Bins are centred on multiples of `bin_width`. If `wtg_spec_inner_range` is given, bins whose
-    centre lies within it are shown in a darker colour and a legend is added. Only bins between the
+    centre lies within it are shown in a darker colour and a legend is added, giving the percentage of all values
+    within and outside the range (counting the values themselves, not the bins). Only bins between the
     `display_percentiles` of the data are shown, but the frequency of each bin is a percentage of all values.
 
     :param data:        Shear value for each timestamp, e.g. alpha or log10 of the roughness coefficient.
@@ -2524,8 +2525,12 @@ def plot_shear_time_series_dist(data, bin_width=0.05, x_label=None, wtg_spec_inn
     fig, ax = plt.subplots(figsize=(15, 8))
     ax.bar(bin_centres, freq, width=0.8 * bin_width, color=list(colors), zorder=2)
     if wtg_spec_inner_range is not None:
-        ax.legend(handles=[Patch(color=COLOR_PALETTE.primary_35, label='Within WTG specification inner range'),
-                           Patch(color=COLOR_PALETTE.primary, label='Outside WTG specification inner range')])
+        within = np.mean((data >= min(wtg_spec_inner_range)) & (data <= max(wtg_spec_inner_range))) * 100
+        ax.legend(handles=[
+            Patch(color=COLOR_PALETTE.primary_35,
+                  label='Within WTG specification inner range ({:.1f}%)'.format(within)),
+            Patch(color=COLOR_PALETTE.primary,
+                  label='Outside WTG specification inner range ({:.1f}%)'.format(100 - within))])
 
     ax.set_xlabel(x_label)
     ax.set_ylabel('Frequency [%]')

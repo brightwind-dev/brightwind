@@ -448,7 +448,8 @@ def test_time_series_plots():
     dark = bw.analyse.plot.COLOR_PALETTE.primary_35
     assert all(mpl_colors.same_color(bar.get_facecolor(), dark) == is_inner for bar, is_inner in zip(bars, inner))
     assert [text.get_text() for text in dist_ax.get_legend().get_texts()] == [
-        'Within WTG specification inner range', 'Outside WTG specification inner range']
+        'Within WTG specification inner range ({:.1f}%)'.format(alpha.between(0, 0.3).mean() * 100),
+        'Outside WTG specification inner range ({:.1f}%)'.format(100 - alpha.between(0, 0.3).mean() * 100)]
 
     # reference height and log law
     shear_ts_log = bw.Shear.TimeSeries(anemometers, heights, calc_method='log_law', plot_reference_height=60)
