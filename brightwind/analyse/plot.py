@@ -1806,10 +1806,10 @@ def plot_rose_with_gradient(freq_table, percent_symbol=True, plot_bins=None, plo
             radial_pos += frequency
 
     if plot_labels is None:
-        plot_labels = [mpl.patches.Patch(color=mapper.to_rgba(table_binned.index[i]), label=bin_labels[i]) for i in
+        plot_labels = [Patch(color=mapper.to_rgba(table_binned.index[i]), label=bin_labels[i]) for i in
                        range(len(bin_labels))]
     else:
-        plot_labels = [mpl.patches.Patch(color=mapper.to_rgba(table_binned.index[i]), label=plot_labels[i]) for i in
+        plot_labels = [Patch(color=mapper.to_rgba(table_binned.index[i]), label=plot_labels[i]) for i in
                        range(len(plot_labels))]
     ax.legend(handles=plot_labels)
     plt.close()
@@ -2314,6 +2314,240 @@ def plot_log_law(avg_slope, avg_intercept, wspds, heights, max_plot_height=None)
     ax.set_xlim(0, max(speeds) + 1)
     ax.set_ylim(0, max(plot_heights) + 10)
     return ax.get_figure()
+
+
+def plot_shear_time_series_profile(wspds, heights, slope, intercept, calc_method='power_law', max_plot_height=None,
+                                   reference_height=None, n_sample_profiles=1000):
+    """
+    Plot the normalised wind profiles of each timestamp, as used by `Shear.TimeSeries`.
+
+    For each timestamp, the power law (or log law) profile given by its `slope` and `intercept` is normalised, i.e.
+    divided by its own wind speed at the reference height, so every profile equals 1 at the reference height. The
+    profiles are drawn at 100 heights from 1 m to `max_plot_height`. The plot shows:
+
+    - grey lines: the normalised profiles of a random sample of individual timestamps;
+    - shaded bands: the 10th to 90th and 25th to 75th percentiles of the normalised profiles at each height;
+    - solid line: the median of the normalised profiles at each height;
+    - dashed line: the normalised profile fitted to the mean wind speed at each measurement height, as
+      `Shear.Average` does, using only timestamps where every height is valid. If there are no such timestamps, it
+      is not drawn;
+    - points: the normalised measured wind speeds of the timestamp with the median alpha (or roughness coefficient),
+      drawn at the measurement heights.
+
+    :param wspds:             Measured wind speeds used for the fit of each timestamp, one row per timestamp and one
+                              column per measurement height, in the same order as `heights`. Use NaN for heights not
+                              used in a timestamp's fit.
+    :type wspds:              pandas.DataFrame
+    :param heights:           Measurement heights of the columns of `wspds`.
+    :type heights:            list
+    :param slope:             Slope of the fit for each timestamp, i.e. alpha for the power law.
+    :type slope:              numpy.ndarray or pandas.Series
+    :param intercept:         Intercept of the fit for each timestamp, i.e. ln(wind speed at 1 m) for the power law.
+    :type intercept:          numpy.ndarray or pandas.Series
+    :param calc_method:       Method used for the fits, either 'power_law' or 'log_law'. Default is 'power_law'.
+    :type calc_method:        str
+    :param max_plot_height:   Height to which the profiles are plotted. Default is the highest measurement height.
+    :type max_plot_height:    float or None
+    :param reference_height:  Height to which the wind speeds are normalised. Default is the highest measurement
+                              height.
+    :type reference_height:   float or None
+    :param n_sample_profiles: Maximum number of individual timestamp profiles to draw in grey. Default is 1000.
+    :type n_sample_profiles:  int
+    :return:                  matplotlib.figure.Figure
+
+    **Example usage**
+    ::
+        import brightwind as bw
+        import numpy as np
+
+        data = bw.load_csv(bw.demo_datasets.demo_data)
+        heights = [80, 60, 40]
+        wspds = data[['Spd80mN', 'Spd60mN', 'Spd40mN']].dropna()
+        wspds = wspds[(wspds > 3).all(axis=1)]
+
+        # power law fit of each timestamp: ln(wind speed) = alpha * ln(height) + intercept
+        alpha, intercept = np.polyfit(np.log(heights), np.log(wspds.values.T), deg=1)
+        bw.analyse.plot.plot_shear_time_series_profile(wspds, heights, alpha, intercept, max_plot_height=120)
+
+        # normalised to 60 m
+        bw.analyse.plot.plot_shear_time_series_profile(wspds, heights, alpha, intercept, max_plot_height=120,
+                                                       reference_height=60)
+
+    """
+    if max_plot_height is None:
+        max_plot_height = max(heights)
+    if reference_height is None:
+        reference_height = max(heights)
+    plot_heights = np.union1d(np.linspace(1, max_plot_height, 100), [reference_height])
+    slope = np.asarray(slope, dtype=float)
+    intercept = np.asarray(intercept, dtype=float)
+    measured = np.asarray(wspds, dtype=float)
+    profile = bw.Shear._fitted_profile
+
+    ref_wspd = profile([reference_height], slope, intercept, calc_method)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        # one height at a time to keep memory low for long time series
+        percentile_profiles = np.array([
+            np.nanpercentile(profile([height], slope, intercept, calc_method) / ref_wspd, [10, 25, 50, 75, 90])
+            for height in plot_heights])
+        percentile_profiles = dict(zip([10, 25, 50, 75, 90], percentile_profiles.T))
+        sample = np.random.default_rng(0).choice(len(slope), size=min(n_sample_profiles, len(slope)), replace=False)
+        sample_profiles = profile(plot_heights, slope[sample], intercept[sample], calc_method) / ref_wspd[sample]
+
+    # fit to the mean wind speed at each height, using only timestamps where every height is valid so the means are
+    # concurrent
+    mean_profile, mean_label = None, None
+    complete = np.isfinite(measured).all(axis=1)
+    if complete.any():
+        mean_wspds = measured[complete].mean(axis=0)[np.newaxis, :]
+        mean_y = np.log(mean_wspds) if calc_method == 'power_law' else mean_wspds
+        avg_slope, avg_intercept = bw.Shear._calc_linear_fit(np.log(np.asarray(heights, dtype=float)), mean_y)
+        mean_profile = profile(plot_heights, avg_slope, avg_intercept, calc_method)[0] / \
+            profile([reference_height], avg_slope, avg_intercept, calc_method)[0]
+
+    if calc_method == 'power_law':
+        median_key, median_target = slope, np.median(slope)
+        median_label = 'Median of timestamp profiles (\u03b1 = {:.3f})'.format(np.median(slope))
+        if mean_profile is not None:
+            mean_label = 'Profile of mean wind speeds (\u03b1 = {:.3f})'.format(avg_slope[0])
+    else:
+        with np.errstate(divide='ignore', over='ignore'):
+            roughness = bw.Shear._calc_roughness(slope=slope, intercept=intercept)
+            median_key, median_target = np.log10(roughness), np.log10(np.median(roughness))
+        median_label = 'Median of timestamp profiles (z0 = {:.3g} m)'.format(np.median(roughness))
+        if mean_profile is not None:
+            mean_label = 'Profile of mean wind speeds (z0 = {:.3g} m)'.format(
+                bw.Shear._calc_roughness(slope=avg_slope[0], intercept=avg_intercept[0]))
+
+    # measured wind speeds of the timestamp whose alpha (or roughness) is closest to the median, preferring
+    # timestamps where every height is valid
+    n_valid = np.isfinite(measured).sum(axis=1)
+    distance = np.where(n_valid == n_valid.max(), np.abs(median_key - median_target), np.inf)
+    median_idx = np.nanargmin(distance)
+    median_timestamp_wspds = measured[median_idx] / ref_wspd[median_idx]
+    median_timestamp = wspds.index[median_idx] if isinstance(wspds, pd.DataFrame) else median_idx
+    if isinstance(median_timestamp, pd.Timestamp):
+        median_timestamp = median_timestamp.strftime('%Y-%m-%d %H:%M')
+    median_timestamp_label = 'Measured at median shear timestamp ({})'.format(median_timestamp)
+
+    fig, ax = plt.subplots(figsize=(10, 10))
+    segments = [np.column_stack([profile, plot_heights]) for profile in sample_profiles]
+    ax.add_collection(mpl.collections.LineCollection(segments, colors=COLOR_PALETTE.tenth, linewidths=0.5,
+                                                     alpha=0.15, zorder=1))
+    ax.fill_betweenx(plot_heights, percentile_profiles[10], percentile_profiles[90], color=COLOR_PALETTE.primary_80,
+                     alpha=0.6, linewidth=0, zorder=2, label='10th to 90th percentile')
+    ax.fill_betweenx(plot_heights, percentile_profiles[25], percentile_profiles[75], color=COLOR_PALETTE.primary,
+                     alpha=0.6, linewidth=0, zorder=3, label='25th to 75th percentile')
+    ax.plot(percentile_profiles[50], plot_heights, '-', color=COLOR_PALETTE.primary_10, linewidth=2, zorder=4,
+            label=median_label)
+    if mean_profile is not None:
+        ax.plot(mean_profile, plot_heights, '--', color=COLOR_PALETTE.fourth, linewidth=2, zorder=4, label=mean_label)
+    ax.scatter(median_timestamp_wspds, heights, marker='o', color=COLOR_PALETTE.secondary, edgecolors='white', s=50,
+               zorder=5, label=median_timestamp_label)
+    ax.plot([], [], '-', color=COLOR_PALETTE.tenth, label='Individual timestamps (sample)')
+
+    ax.set_xlabel('Wind Speed normalised to {} m [-]'.format(reference_height))
+    ax.set_ylabel('Height AGL [m]')
+    x_min = min(percentile_profiles[10].min(), percentile_profiles[90].min(), np.nanmin(median_timestamp_wspds))
+    x_max = max(percentile_profiles[10].max(), percentile_profiles[90].max(), np.nanmax(median_timestamp_wspds))
+    x_pad = 0.25 * (x_max - x_min)
+    ax.set_xlim(x_min - x_pad, x_max + x_pad)
+    ax.set_ylim(0, max(plot_heights) + 10)
+    ax.grid()
+    ax.legend(loc='upper left')
+    plt.close(fig)
+    return fig
+
+
+def plot_shear_time_series_dist(data, bin_width=0.05, x_label=None, wtg_spec_inner_range=None, log_scale=False,
+                                display_percentiles=(0.1, 99.9)):
+    """
+    Plot the frequency distribution of the shear values calculated for each timestamp, as used by
+    `Shear.TimeSeries`. Bins are centred on multiples of `bin_width`. If `wtg_spec_inner_range` is given, bins whose
+    centre lies within it are shown in a darker colour and a legend is added, giving the percentage of all values
+    within and outside the range (counting the values themselves, not the bins). Only bins between the
+    `display_percentiles` of the data are shown, but the frequency of each bin is a percentage of all values.
+
+    :param data:        Shear value for each timestamp, e.g. alpha or log10 of the roughness coefficient.
+    :type data:         numpy.ndarray or pandas.Series
+    :param bin_width:   Width of each bin, in the units of `data`. Default is 0.05.
+    :type bin_width:    float
+    :param x_label:     Label for the x-axis. If None, there won't be a label for the x-axis.
+    :type x_label:      str or None
+    :param wtg_spec_inner_range: Optional (lower, upper) range, in the units of `data`, to highlight, e.g. the inner
+                        range of shear given in a wind turbine generator (WTG) specification.
+    :type wtg_spec_inner_range:  tuple or None
+    :param log_scale:   If True, `data` are log10 values and the x tick labels are shown as powers of 10.
+    :type log_scale:    bool
+    :param display_percentiles: (lower, upper) percentiles of the data that set the range of bins shown, to leave
+                        out long tails of very rare values. Default is (0.1, 99.9).
+    :type display_percentiles:  tuple
+    :return:            matplotlib.figure.Figure
+
+    **Example usage**
+    ::
+        import brightwind as bw
+        import numpy as np
+
+        data = bw.load_csv(bw.demo_datasets.demo_data)
+        shear_ts = bw.Shear.TimeSeries(data[['Spd80mN', 'Spd60mN', 'Spd40mN']], [80, 60, 40], plot=False)
+
+        # distribution of alpha
+        bw.analyse.plot.plot_shear_time_series_dist(shear_ts.alpha.dropna(), x_label='Shear exponent [-]')
+
+        # highlighting the inner range of shear from a WTG specification
+        bw.analyse.plot.plot_shear_time_series_dist(shear_ts.alpha.dropna(), x_label='Shear exponent [-]',
+                                                    wtg_spec_inner_range=(0, 0.3))
+
+        # distribution of the roughness coefficient on a log10 scale, showing the 5th to 95th percentile range
+        shear_ts_log = bw.Shear.TimeSeries(data[['Spd80mN', 'Spd60mN', 'Spd40mN']], [80, 60, 40],
+                                           calc_method='log_law', plot=False)
+        bw.analyse.plot.plot_shear_time_series_dist(np.log10(shear_ts_log.roughness.dropna()), bin_width=1,
+                                                    x_label='Roughness coefficient z0 [m]', log_scale=True,
+                                                    display_percentiles=(5, 95))
+
+    """
+    data = np.asarray(data, dtype=float)
+    data = data[np.isfinite(data)]
+    lower, upper = np.percentile(data, display_percentiles)
+    first_bin = np.floor(lower / bin_width + 0.5)
+    last_bin = np.floor(upper / bin_width + 0.5)
+    bin_centres = np.arange(first_bin, last_bin + 1) * bin_width
+    counts, _ = np.histogram(data, bins=np.append(bin_centres - bin_width / 2, bin_centres[-1] + bin_width / 2))
+    freq = counts / len(data) * 100
+
+    inner = np.zeros(len(bin_centres), dtype=bool)
+    if wtg_spec_inner_range is not None:
+        inner = (bin_centres >= min(wtg_spec_inner_range) - 1e-9 * bin_width) & \
+                (bin_centres <= max(wtg_spec_inner_range) + 1e-9 * bin_width)
+
+    colors = np.where(inner, COLOR_PALETTE.primary_35, COLOR_PALETTE.primary)
+    fig, ax = plt.subplots(figsize=(15, 8))
+    ax.bar(bin_centres, freq, width=0.8 * bin_width, color=list(colors), zorder=2)
+    if wtg_spec_inner_range is not None:
+        within = np.mean((data >= min(wtg_spec_inner_range)) & (data <= max(wtg_spec_inner_range))) * 100
+        ax.legend(handles=[
+            Patch(color=COLOR_PALETTE.primary_35,
+                  label='Within WTG specification inner range ({:.1f}%)'.format(within)),
+            Patch(color=COLOR_PALETTE.primary,
+                  label='Outside WTG specification inner range ({:.1f}%)'.format(100 - within))])
+
+    ax.set_xlabel(x_label)
+    ax.set_ylabel('Frequency [%]')
+    ax.yaxis.set_major_formatter(PercentFormatter(decimals=1))
+    tick_step = bin_width * max(1, int(np.ceil(len(bin_centres) / 40)))
+    ax.xaxis.set_major_locator(mpl.ticker.MultipleLocator(tick_step))
+    if log_scale:
+        ax.xaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda x, pos: r'$10^{{{:.0f}}}$'.format(x)))
+    else:
+        ax.xaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda x, pos: '{:.2f}'.format(x)))
+    ax.tick_params(axis='x', rotation=90)
+    ax.set_xlim(bin_centres[0] - bin_width, bin_centres[-1] + bin_width)
+    ax.set_ylim(0, freq.max() * 1.1)
+    ax.grid(True, axis='y', zorder=0)
+    ax.set_axisbelow(True)
+    plt.close(fig)
+    return fig
 
 
 def plot_shear_time_of_day(df, calc_method, plot_type='step'):

@@ -2,6 +2,7 @@ import pytest
 import brightwind as bw
 import numpy as np
 import pandas as pd
+import matplotlib.colors as mpl_colors
 
 DATA = bw.load_csv(bw.demo_datasets.demo_data)
 DATA = bw.apply_cleaning(DATA, bw.demo_datasets.demo_cleaning_file)
@@ -377,6 +378,98 @@ def test_time_series_maximise_data():
             np.testing.assert_allclose(shear_max[two_valid].values, expected, rtol=1e-8, equal_nan=True)
 
 
+def _get_plot_line(fig, label_start):
+    return [line for line in fig.axes[0].get_lines() if line.get_label().startswith(label_start)][0]
+
+
+def test_time_series_plot_maximise_data():
+    heights = [80, 60, 40]
+    anemometers = DATA[['Spd80mN', 'Spd60mN', 'Spd40mN']].copy()
+    anemometers.iloc[::5, 0] = np.nan
+    anemometers.iloc[1::7, 1] = 2.0
+    valid = anemometers[anemometers > 3]
+    complete_means = valid.dropna().mean().values
+
+    for maximise_data in [False, True]:
+        shear_ts = bw.Shear.TimeSeries(anemometers, heights, maximise_data=maximise_data)
+        # the profile of the mean wind speeds only uses timestamps where every height is valid, so the means are
+        # concurrent
+        expected_alpha = bw.Shear._calc_power_law(complete_means, heights)
+        mean_line = _get_plot_line(shear_ts.plot, 'Profile of mean wind speeds')
+        assert mean_line.get_label() == 'Profile of mean wind speeds (\u03b1 = {:.3f})'.format(expected_alpha)
+        plot_heights = mean_line.get_ydata()
+        np.testing.assert_allclose(mean_line.get_xdata(), (plot_heights / 80) ** expected_alpha)
+
+    # with no timestamp where every height is valid, no mean profile is drawn
+    anemometers.iloc[:, 0] = np.nan
+    for calc_method in ['power_law', 'log_law']:
+        shear_ts = bw.Shear.TimeSeries(anemometers, heights, calc_method=calc_method, maximise_data=True)
+        labels = [line.get_label() for line in shear_ts.plot.axes[0].get_lines()]
+        assert not any(label.startswith('Profile of mean wind speeds') for label in labels)
+
+
+def test_time_series_plots():
+    heights = [80, 60, 40]
+    anemometers = DATA[['Spd80mN', 'Spd60mN', 'Spd40mN']]
+    shear_ts = bw.Shear.TimeSeries(anemometers, heights, max_plot_height=120, wtg_spec_inner_range=(0, 0.3))
+    alpha = shear_ts.alpha.dropna()
+
+    # profile plot normalised to the top height, with the median at the median alpha
+    ax = shear_ts.plot.axes[0]
+    assert ax.get_xlabel() == 'Wind Speed normalised to 80 m [-]'
+    assert ax.get_ylabel() == 'Height AGL [m]'
+    median_line = _get_plot_line(shear_ts.plot, 'Median of timestamp profiles')
+    assert median_line.get_label() == 'Median of timestamp profiles (\u03b1 = {:.3f})'.format(alpha.median())
+    plot_heights = median_line.get_ydata()
+    assert plot_heights.max() == 120
+    np.testing.assert_allclose(median_line.get_xdata(), (plot_heights / 80) ** alpha.median(), rtol=1e-4)
+    assert median_line.get_xdata()[plot_heights == 80] == pytest.approx(1)
+    # grey lines of up to 1000 individual timestamps
+    assert len(ax.collections[0].get_segments()) == 1000
+    # measured wind speeds of the timestamp with the median alpha, normalised by its fitted wind speed at 80 m
+    median_timestamp = (alpha - alpha.median()).abs().idxmin()
+    measured = anemometers.loc[median_timestamp].values
+    slope, intercept = np.polyfit(np.log(heights), np.log(measured), deg=1)
+    np.testing.assert_allclose(ax.collections[-1].get_offsets()[:, 0],
+                               measured / np.exp(slope * np.log(80) + intercept))
+    assert ax.collections[-1].get_label() == 'Measured at median shear timestamp ({})'.format(
+        median_timestamp.strftime('%Y-%m-%d %H:%M'))
+
+    # distribution plot in % of all timestamps, inner range in a darker colour
+    dist_ax = shear_ts.plot_dist.axes[0]
+    bars = dist_ax.patches
+    bar_centres = np.array([bar.get_x() + bar.get_width() / 2 for bar in bars])
+    bar_heights = np.array([bar.get_height() for bar in bars])
+    np.testing.assert_allclose(np.diff(bar_centres), 0.05)
+    in_bin = (alpha >= -0.025) & (alpha < 0.025)
+    assert bar_heights[np.isclose(bar_centres, 0)][0] == pytest.approx(in_bin.mean() * 100)
+    assert bar_heights.sum() == pytest.approx(100, abs=0.2)
+    inner = (bar_centres > -0.01) & (bar_centres < 0.31)
+    dark = bw.analyse.plot.COLOR_PALETTE.primary_35
+    assert all(mpl_colors.same_color(bar.get_facecolor(), dark) == is_inner for bar, is_inner in zip(bars, inner))
+    assert [text.get_text() for text in dist_ax.get_legend().get_texts()] == [
+        'Within WTG specification inner range ({:.1f}%)'.format(alpha.between(0, 0.3).mean() * 100),
+        'Outside WTG specification inner range ({:.1f}%)'.format(100 - alpha.between(0, 0.3).mean() * 100)]
+
+    # reference height and log law
+    shear_ts_log = bw.Shear.TimeSeries(anemometers, heights, calc_method='log_law', plot_reference_height=60)
+    median_line = _get_plot_line(shear_ts_log.plot, 'Median of timestamp profiles')
+    assert median_line.get_xdata()[median_line.get_ydata() == 60] == pytest.approx(1)
+    assert shear_ts_log.plot_dist.axes[0].get_xlabel() == 'Roughness coefficient z0 [m]'
+    # plots work with maximise_data where the heights are never all valid at the same time
+    no_overlap = anemometers.iloc[:1000].copy()
+    no_overlap.iloc[::2, 0] = np.nan
+    no_overlap.iloc[1::2, 2] = np.nan
+    for calc_method in ['power_law', 'log_law']:
+        shear_ts_max = bw.Shear.TimeSeries(no_overlap, heights, calc_method=calc_method, maximise_data=True)
+        assert shear_ts_max.plot is not None and shear_ts_max.plot_dist is not None
+        assert np.isnan(shear_ts_max.plot.axes[0].collections[-1].get_offsets().filled(np.nan)[:, 0]).sum() == 1
+
+    with pytest.raises(ValueError) as except_info:
+        bw.Shear.TimeSeries(anemometers[:100], heights, calc_method='log')
+    assert str(except_info.value) == "Please enter a valid calculation method, either 'power_law' or 'log_law'."
+
+
 def test_time_series_maximise_data_validation():
     heights = [80, 60, 40]
     # heights never all valid at the same timestamp
@@ -428,7 +521,7 @@ def test_time_series_maximise_data_no_overlap():
     for calc_method in ['power_law', 'log_law']:
         shear = bw.Shear.TimeSeries(anemometers, heights, calc_method=calc_method, maximise_data=True, plot=False)
         values = shear.alpha if calc_method == 'power_law' else shear.roughness
-        assert shear.plot is None
+        assert shear.plot is None and shear.plot_dist is None
         assert values.notna().sum() == two_valid.sum() > 0
         assert values[~two_valid].isna().all()
         assert shear.info['input data']['maximise_data'] is True
