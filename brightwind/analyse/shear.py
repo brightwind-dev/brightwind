@@ -23,7 +23,7 @@ class Shear:
     class TimeSeries:
 
         def __init__(self, wspds, heights, min_speed=3, calc_method='power_law', max_plot_height=None,
-                     maximise_data=False, plot=True):
+                     maximise_data=False, plot=True, plot_height_reference='AGL'):
             """
             Calculates alpha, using the power law, or the roughness coefficient, using the log law, for each timestamp
             of a wind series.
@@ -48,6 +48,10 @@ class Shear:
            :param plot:             If True (default), the average wind profile plot is generated. If False, no plot is
                                     generated and the 'plot' attribute is None, which saves time on large datasets.
            :type plot:              bool
+           :param plot_height_reference: Height reference shown on the height axis of the plot, e.g. 'AGL' (above
+                                    ground level, the default) or 'MSL' (above mean sea level). If None, the axis is
+                                    labelled 'Height [m]'.
+           :type plot_height_reference: str or None
            :return:                 TimeSeries object containing calculated alpha/roughness coefficient values, a plot
                                     and other data.
            :rtype:                  TimeSeries object
@@ -107,7 +111,8 @@ class Shear:
             self.plot = None
             if plot:
                 self.plot = Shear.Average(wspds=wspds, heights=heights, calc_method=calc_method,
-                                          max_plot_height=max_plot_height).plot
+                                          max_plot_height=max_plot_height,
+                                          plot_height_reference=plot_height_reference).plot
 
             self.origin = 'TimeSeries'
             self.calc_method = calc_method
@@ -415,7 +420,8 @@ class Shear:
 
     class Average:
 
-        def __init__(self, wspds, heights, min_speed=3, calc_method='power_law', plot_both=False, max_plot_height=None):
+        def __init__(self, wspds, heights, min_speed=3, calc_method='power_law', plot_both=False, max_plot_height=None,
+                     plot_height_reference='AGL'):
             """
              Calculates alpha, using the power law, or the roughness coefficient, using the log law, based on the
              average wind speeds of each supplied time series.
@@ -432,6 +438,10 @@ class Shear:
             :type calc_method: str
             :param max_plot_height: height to which the wind profile plot is extended.
             :type max_plot_height: float
+            :param plot_height_reference: Height reference shown on the height axis of the plot, e.g. 'AGL' (above
+                                          ground level, the default) or 'MSL' (above mean sea level). If None, the
+                                          axis is labelled 'Height [m]'.
+            :type plot_height_reference: str or None
             :return:  Average object containing calculated alpha/roughness coefficient values, a plot and other data.
             :rtype: Average object
 
@@ -448,6 +458,9 @@ class Shear:
                 # Using with a DataFrame of wind speeds
                 average_power_law = bw.Shear.Average(anemometers, heights)
                 average_log_law = bw.Shear.Average(anemometers, heights, calc_method='log_law', max_plot_height=120)
+
+                # Label the plot height axis for heights above mean sea level, e.g. for a floating lidar
+                average_msl = bw.Shear.Average(anemometers, heights, plot_height_reference='MSL')
 
                 # Get the alpha or roughness values calculated
                 average_power_law.alpha
@@ -481,10 +494,12 @@ class Shear:
                     self.plot = bw_plt.plot_power_law(plot_both=True, avg_alpha=alpha, avg_c=c, avg_slope=slope,
                                                       avg_intercept=intercept,
                                                       wspds=mean_wspds.values, heights=heights,
-                                                      max_plot_height=max_plot_height)
+                                                      max_plot_height=max_plot_height,
+                                                      height_reference=plot_height_reference)
                 else:
                     self.plot = bw_plt.plot_power_law(alpha, c, mean_wspds.values, heights,
-                                                      max_plot_height=max_plot_height)
+                                                      max_plot_height=max_plot_height,
+                                                      height_reference=plot_height_reference)
                 self._alpha = alpha
 
             elif calc_method == 'log_law':
@@ -496,10 +511,12 @@ class Shear:
                     self.plot = bw_plt.plot_power_law(avg_alpha=alpha, avg_c=c, avg_slope=slope,
                                                       avg_intercept=intercept,
                                                       wspds=mean_wspds.values, heights=heights,
-                                                      max_plot_height=max_plot_height)
+                                                      max_plot_height=max_plot_height,
+                                                      height_reference=plot_height_reference)
                 else:
                     self.plot = bw_plt.plot_log_law(slope, intercept, mean_wspds.values, heights,
-                                                    max_plot_height=max_plot_height)
+                                                    max_plot_height=max_plot_height,
+                                                    height_reference=plot_height_reference)
 
             else:
                 raise ValueError("Please enter a valid calculation method, either 'power_law' or 'log_law'.")

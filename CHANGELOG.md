@@ -14,7 +14,7 @@ Additional labels for pre-release and build metadata are available as extensions
 XX-Xxx-2026
 
 ### New Features and Enhancements
-1. 
+1. Added a `plot_height_reference` input to `Shear.Average` and `Shear.TimeSeries` to set the height reference on the wind profile plot height axis, e.g. `'MSL'` gives `Height MSL [m]`. The default, `'AGL'`, is unchanged. ([#703](https://github.com/brightwind-dev/brightwind/issues/703))
 
 ### Bug Fixes
 1. 
