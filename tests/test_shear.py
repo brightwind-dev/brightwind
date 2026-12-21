@@ -379,15 +379,16 @@ def test_time_series():
 @pytest.mark.parametrize('calc_method, shear_limits', [
     ('power_law', (-0.25, 1.25)), ('power_law', [0.1, 0.2]), ('power_law', (None, 0.2)), ('power_law', (0.1, None)),
     ('log_law', (0.0002, 2.0)), ('log_law', [0.01, 0.5]), ('log_law', (None, 0.5)), ('log_law', (0.01, None))])
-def test_time_series_shear_limits(calc_method, shear_limits):
+def test_time_series_shear_limits(calc_method, shear_limits, capsys):
     anemometers = DATA[['Spd80mN', 'Spd60mN', 'Spd40mN']]
     heights = [80, 60, 40]
     wspd = DATA['Spd40mS']
     lower_limit, upper_limit = shear_limits
     unlimited = bw.Shear.TimeSeries(anemometers, heights, calc_method=calc_method, plot=False)
-    with pytest.warns(UserWarning, match='shear_limits set the'):
-        limited = bw.Shear.TimeSeries(anemometers, heights, calc_method=calc_method, plot=False,
-                                      shear_limits=shear_limits)
+    capsys.readouterr()
+    limited = bw.Shear.TimeSeries(anemometers, heights, calc_method=calc_method, plot=False,
+                                  shear_limits=shear_limits)
+    assert 'Warning: shear_limits set the' in capsys.readouterr().out
     values = unlimited.alpha if calc_method == 'power_law' else unlimited.roughness
     limited_values = limited.alpha if calc_method == 'power_law' else limited.roughness
 

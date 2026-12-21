@@ -814,8 +814,8 @@ class Shear:
         shear_values.clip(lower=lower_limit, upper=upper_limit, inplace=True)
         if below_min or above_max:
             value_name = 'alpha' if calc_method == 'power_law' else 'roughness coefficient'
-            warnings.warn(f"shear_limits set the {value_name} of {below_min} timestamps to the minimum of "
-                          f"{lower_limit} and of {above_max} timestamps to the maximum of {upper_limit}.")
+            print(f"Warning: shear_limits set the {value_name} of {below_min} timestamps to the minimum of "
+                  f"{lower_limit} and of {above_max} timestamps to the maximum of {upper_limit}.")
         return {'below_min': below_min, 'above_max': above_max}
 
     @staticmethod
