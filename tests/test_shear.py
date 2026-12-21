@@ -29,6 +29,17 @@ def test_average():
     assert shear_avg_log_law.plot.axes[0].get_xlabel() == 'Wind Speed [m/s]'
     assert shear_avg_log_law.plot.axes[0].get_ylabel() == 'Height AGL [m]'
 
+    # Test other height references on the plot height axis
+    for calc_method in ['power_law', 'log_law']:
+        for plot_both in [False, True]:
+            shear_avg_msl = bw.Shear.Average(anemometers, heights, calc_method=calc_method, plot_both=plot_both,
+                                             plot_height_reference='MSL')
+            assert shear_avg_msl.plot.axes[0].get_ylabel() == 'Height MSL [m]'
+    shear_avg_none = bw.Shear.Average(anemometers, heights, plot_height_reference=None)
+    assert shear_avg_none.plot.axes[0].get_ylabel() == 'Height [m]'
+    shear_ts_msl = bw.Shear.TimeSeries(anemometers[:1000], heights, plot_height_reference='MSL')
+    assert shear_ts_msl.plot.axes[0].get_ylabel() == 'Height MSL [m]'
+
     # Test apply
     shear_avg_power_law.apply(DATA['Spd80mN'], 40, 60)
     shear_avg_log_law.apply(DATA['Spd80mN'], 40, 60)

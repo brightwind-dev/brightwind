@@ -2274,8 +2274,18 @@ def _plot_sector_ratio_subplot(sec_ratio, wdir, sec_ratio_dist, col_names, boom_
     return ax
 
 
+def _shear_height_label(height_reference):
+    """
+    Height axis label for the shear wind profile plots, e.g. 'Height AGL [m]', or 'Height [m]' if height_reference is
+    None.
+    """
+    if height_reference is None:
+        return 'Height [m]'
+    return 'Height {} [m]'.format(height_reference)
+
+
 def plot_power_law(avg_alpha, avg_c, wspds, heights, max_plot_height=None, avg_slope=None, avg_intercept=None,
-                   plot_both=False):
+                   plot_both=False, height_reference='AGL'):
     if max_plot_height is None:
         max_plot_height = max(heights)
 
@@ -2283,7 +2293,7 @@ def plot_power_law(avg_alpha, avg_c, wspds, heights, max_plot_height=None, avg_s
     speeds = avg_c * (plot_heights ** avg_alpha)
     fig, ax = plt.subplots(figsize=(10, 10))
     ax.set_xlabel('Wind Speed [m/s]')
-    ax.set_ylabel('Height AGL [m]')
+    ax.set_ylabel(_shear_height_label(height_reference))
     ax.plot(speeds, plot_heights, '-', color=COLOR_PALETTE.primary, label='power_law')
     ax.scatter(wspds, heights, marker='o', color=COLOR_PALETTE.secondary)
     if plot_both is True:
@@ -2299,7 +2309,7 @@ def plot_power_law(avg_alpha, avg_c, wspds, heights, max_plot_height=None, avg_s
     return ax.get_figure()
 
 
-def plot_log_law(avg_slope, avg_intercept, wspds, heights, max_plot_height=None):
+def plot_log_law(avg_slope, avg_intercept, wspds, heights, max_plot_height=None, height_reference='AGL'):
     if max_plot_height is None:
         max_plot_height = max(heights)
 
@@ -2307,7 +2317,7 @@ def plot_log_law(avg_slope, avg_intercept, wspds, heights, max_plot_height=None)
     speeds = avg_slope * np.log(plot_heights) + avg_intercept
     fig, ax = plt.subplots(figsize=(10, 10))
     ax.set_xlabel('Wind Speed [m/s]')
-    ax.set_ylabel('Height AGL [m]')
+    ax.set_ylabel(_shear_height_label(height_reference))
     ax.plot(speeds, plot_heights, '-', color=COLOR_PALETTE.primary)
     ax.scatter(wspds, heights, marker='o', color=COLOR_PALETTE.secondary)
     ax.grid()
