@@ -389,23 +389,29 @@ def test_time_series_plot_maximise_data():
     anemometers.iloc[1::7, 1] = 2.0
     valid = anemometers[anemometers > 3]
     complete_means = valid.dropna().mean().values
-    # mean of each height over every timestamp with at least two valid heights, ignoring the invalid heights
-    maximised_means = valid[valid.count(axis=1) >= 2].mean().values
 
-    for maximise_data, expected_means in [(False, complete_means), (True, maximised_means)]:
+    for maximise_data in [False, True]:
         shear_ts = bw.Shear.TimeSeries(anemometers, heights, maximise_data=maximise_data)
-        # the profile of the mean wind speeds uses the same data as the alpha values
-        expected_alpha = bw.Shear._calc_power_law(expected_means, heights)
+        # the profile of the mean wind speeds only uses timestamps where every height is valid, so the means are
+        # concurrent
+        expected_alpha = bw.Shear._calc_power_law(complete_means, heights)
         mean_line = _get_plot_line(shear_ts.plot, 'Profile of mean wind speeds')
         assert mean_line.get_label() == 'Profile of mean wind speeds (\u03b1 = {:.3f})'.format(expected_alpha)
         plot_heights = mean_line.get_ydata()
         np.testing.assert_allclose(mean_line.get_xdata(), (plot_heights / 80) ** expected_alpha)
 
+    # with no timestamp where every height is valid, no mean profile is drawn
+    anemometers.iloc[:, 0] = np.nan
+    for calc_method in ['power_law', 'log_law']:
+        shear_ts = bw.Shear.TimeSeries(anemometers, heights, calc_method=calc_method, maximise_data=True)
+        labels = [line.get_label() for line in shear_ts.plot.axes[0].get_lines()]
+        assert not any(label.startswith('Profile of mean wind speeds') for label in labels)
+
 
 def test_time_series_plots():
     heights = [80, 60, 40]
     anemometers = DATA[['Spd80mN', 'Spd60mN', 'Spd40mN']]
-    shear_ts = bw.Shear.TimeSeries(anemometers, heights, max_plot_height=120, plot_inner_range=(0, 0.3))
+    shear_ts = bw.Shear.TimeSeries(anemometers, heights, max_plot_height=120, wtg_spec_inner_range=(0, 0.3))
     alpha = shear_ts.alpha.dropna()
 
     # profile plot normalised to the top height, with the median at the median alpha
@@ -441,6 +447,8 @@ def test_time_series_plots():
     inner = (bar_centres > -0.01) & (bar_centres < 0.31)
     dark = bw.analyse.plot.COLOR_PALETTE.primary_35
     assert all(mpl_colors.same_color(bar.get_facecolor(), dark) == is_inner for bar, is_inner in zip(bars, inner))
+    assert [text.get_text() for text in dist_ax.get_legend().get_texts()] == [
+        'Within WTG specification inner range', 'Outside WTG specification inner range']
 
     # reference height and log law
     shear_ts_log = bw.Shear.TimeSeries(anemometers, heights, calc_method='log_law', plot_reference_height=60)

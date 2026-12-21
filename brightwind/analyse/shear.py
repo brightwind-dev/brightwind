@@ -23,7 +23,7 @@ class Shear:
     class TimeSeries:
 
         def __init__(self, wspds, heights, min_speed=3, calc_method='power_law', max_plot_height=None,
-                     maximise_data=False, plot=True, plot_reference_height=None, plot_inner_range=None):
+                     maximise_data=False, plot=True, plot_reference_height=None, wtg_spec_inner_range=None):
             """
             Calculates alpha, using the power law, or the roughness coefficient, using the log law, for each timestamp
             of a wind series.
@@ -33,9 +33,11 @@ class Shear:
             and 25th to 75th percentiles of the normalised profiles, with a sample of the individual timestamp profiles
             in grey behind. The normalised measured wind speeds of the timestamp with the median alpha (or roughness
             coefficient) and the profile fitted to the mean wind speed at each height (as returned by
-            `Shear.Average`) are also shown. The second, `plot_dist`, shows the
-            frequency distribution of alpha (power law) or of the roughness coefficient on a log10 scale (log law,
-            showing the 5th to 95th percentile range as single timestamp fits can give extreme values).
+            `Shear.Average`) are also shown. The mean wind speeds use only timestamps where every height is valid,
+            even when `maximise_data` is True, so the profile is not drawn if there are no such timestamps. The
+            second, `plot_dist`, shows the frequency distribution of alpha (power law) or of the roughness coefficient
+            on a log10 scale (log law, showing the 5th to 95th percentile range as single timestamp fits can give
+            extreme values).
 
            :param wspds:            pandas DataFrame, list of pandas.Series or list of wind speeds to be used for
                                     calculating shear.
@@ -68,10 +70,11 @@ class Shear:
            :param plot_reference_height: Height to which the wind speeds in the profile plot are normalised. Default
                                     is None, where the highest measurement height is used.
            :type plot_reference_height: float or None
-           :param plot_inner_range: Optional (lower, upper) range of alpha (power law) or roughness coefficient (log
-                                    law) to highlight in a darker colour in the distribution plot, e.g. the inner
-                                    range of shear for a turbine power curve. Default is None.
-           :type plot_inner_range:  tuple or None
+           :param wtg_spec_inner_range: Optional (lower, upper) range of alpha (power law) or roughness coefficient
+                                    (log law) to highlight in a darker colour in the distribution plot, e.g. the inner
+                                    range of shear given in a wind turbine generator (WTG) specification. Default is
+                                    None.
+           :type wtg_spec_inner_range:  tuple or None
            :return:                 TimeSeries object containing calculated alpha/roughness coefficient values, a plot
                                     and other data.
            :rtype:                  TimeSeries object
@@ -93,16 +96,22 @@ class Shear:
 
                 # Normalise the profile plot to 60 m and highlight alpha from 0 to 0.3 in the distribution plot
                 timeseries_inner = bw.Shear.TimeSeries(wspds, heights, plot_reference_height=60,
-                                                       plot_inner_range=(0, 0.3))
+                                                       wtg_spec_inner_range=(0, 0.3))
+                # View the profile plot normalised to 60 m
+                timeseries_inner.plot
+                # View the alpha distribution plot with the 0 to 0.3 inner range in a darker colour
+                timeseries_inner.plot_dist
 
                 # Get the alpha or roughness values calculated
                 timeseries_power_law.alpha
                 timeseries_log_law.roughness
 
-                # View plots
+                # View the normalised wind profile plots
                 timeseries_power_law.plot
-                timeseries_power_law.plot_dist
                 timeseries_log_law.plot
+
+                # View the distribution plots of alpha and of the roughness coefficient
+                timeseries_power_law.plot_dist
                 timeseries_log_law.plot_dist
 
                 # View input anemometer data
@@ -155,7 +164,7 @@ class Shear:
                 self.plot, self.plot_dist = Shear._time_series_plots(
                     valid_wspds, heights, slope, intercept, wspds.index[valid_mask], calc_method=calc_method,
                     max_plot_height=max_plot_height, reference_height=plot_reference_height,
-                    inner_range=plot_inner_range)
+                    wtg_spec_inner_range=wtg_spec_inner_range)
 
             self.origin = 'TimeSeries'
             self.calc_method = calc_method
@@ -934,8 +943,18 @@ class Shear:
     @staticmethod
     def _fitted_profile(plot_heights, slope, intercept, calc_method):
         """
-        Wind speed at each plot height of the power law or log law fitted to each timestamp. Returns a 2D array with
-        one row per timestamp and one column per plot height.
+        Wind speed at each plot height of the power law or log law fitted to each timestamp.
+
+        :param plot_heights: Heights at which to calculate the fitted wind speeds.
+        :type plot_heights:  list or numpy.ndarray
+        :param slope:        Slope of the fit for each timestamp, i.e. alpha for the power law.
+        :type slope:         list or numpy.ndarray
+        :param intercept:    Intercept of the fit for each timestamp.
+        :type intercept:     list or numpy.ndarray
+        :param calc_method:  'power_law' or 'log_law'.
+        :type calc_method:   str
+        :return:             2D array of fitted wind speeds, one row per timestamp and one column per plot height.
+        :rtype:              numpy.ndarray
         """
         log_heights = np.log(np.asarray(plot_heights, dtype=float))
         slope = np.asarray(slope, dtype=float)[:, np.newaxis]
@@ -947,7 +966,8 @@ class Shear:
 
     @staticmethod
     def _time_series_plots(valid_wspds, heights, slope, intercept, timestamps, calc_method='power_law',
-                           max_plot_height=None, reference_height=None, inner_range=None, n_sample_profiles=1000):
+                           max_plot_height=None, reference_height=None, wtg_spec_inner_range=None,
+                           n_sample_profiles=1000):
         """
         Create the normalised wind profile plot and the shear distribution plot returned by `Shear.TimeSeries`.
 
@@ -968,86 +988,38 @@ class Shear:
         :type max_plot_height:    float or None
         :param reference_height:  Height the wind speeds are normalised to. Default is the highest measurement height.
         :type reference_height:   float or None
-        :param inner_range:       Optional (lower, upper) range of alpha or roughness coefficient to highlight in the
-                                  distribution plot.
-        :type inner_range:        tuple or None
+        :param wtg_spec_inner_range: Optional (lower, upper) range of alpha or roughness coefficient to highlight in
+                                  the distribution plot, e.g. the inner range of shear given in a WTG specification.
+        :type wtg_spec_inner_range: tuple or None
         :param n_sample_profiles: Maximum number of individual timestamp profiles to show in grey.
         :type n_sample_profiles:  int
         :return:                  The profile plot and the distribution plot.
         :rtype:                   tuple(matplotlib.figure.Figure, matplotlib.figure.Figure)
         """
-        if max_plot_height is None:
-            max_plot_height = max(heights)
-        if reference_height is None:
-            reference_height = max(heights)
-        if reference_height <= 0:
+        if reference_height is not None and reference_height <= 0:
             raise ValueError('plot_reference_height must be greater than 0.')
-        if inner_range is not None and len(inner_range) != 2:
-            raise ValueError('plot_inner_range must be a (lower, upper) tuple.')
-        plot_heights = np.union1d(np.linspace(1, max_plot_height, 100), [reference_height])
+        if wtg_spec_inner_range is not None and len(wtg_spec_inner_range) != 2:
+            raise ValueError('wtg_spec_inner_range must be a (lower, upper) tuple.')
 
         fitted = np.isfinite(slope) & np.isfinite(intercept)
-        slope, intercept, valid_wspds = slope[fitted], intercept[fitted], valid_wspds[fitted]
-        timestamps = timestamps[fitted]
-        ref_wspd = Shear._fitted_profile([reference_height], slope, intercept, calc_method)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            # one height at a time to keep memory low for long time series
-            percentile_profiles = np.array([
-                np.nanpercentile(Shear._fitted_profile([height], slope, intercept, calc_method) / ref_wspd,
-                                 [10, 25, 50, 75, 90])
-                for height in plot_heights])
-            percentile_profiles = dict(zip([10, 25, 50, 75, 90], percentile_profiles.T))
+        slope, intercept = slope[fitted], intercept[fitted]
+        profile_plot = bw_plt.plot_shear_time_series_profile(
+            pd.DataFrame(valid_wspds[fitted], index=timestamps[fitted]), heights, slope, intercept,
+            calc_method=calc_method, max_plot_height=max_plot_height, reference_height=reference_height,
+            n_sample_profiles=n_sample_profiles)
 
-            sample = np.random.default_rng(0).choice(len(slope), size=min(n_sample_profiles, len(slope)),
-                                                     replace=False)
-            sample_profiles = Shear._fitted_profile(plot_heights, slope[sample], intercept[sample],
-                                                    calc_method) / ref_wspd[sample]
-
-        # fit to the mean wind speed at each height, as Shear.Average does, skipping heights with no valid data
-        mean_wspds = np.nanmean(valid_wspds, axis=0)[np.newaxis, :]
-        mean_y = np.log(mean_wspds) if calc_method == 'power_law' else mean_wspds
-        (avg_slope,), (avg_intercept,) = Shear._calc_linear_fit(np.log(np.asarray(heights, dtype=float)), mean_y,
-                                                                mask=np.isfinite(mean_y))
         if calc_method == 'power_law':
-            median_key, median_target = slope, np.median(slope)
-            median_label = 'Median of timestamp profiles (\u03b1 = {:.3f})'.format(np.median(slope))
-            mean_label = 'Profile of mean wind speeds (\u03b1 = {:.3f})'.format(avg_slope)
-            dist_values = slope
-            dist_inner_range = inner_range
-            dist_kwargs = dict(bin_width=0.05, x_label='Shear exponent \u03b1 [-]')
+            dist_plot = bw_plt.plot_shear_time_series_dist(slope, bin_width=0.05, x_label='Shear exponent \u03b1 [-]',
+                                                           wtg_spec_inner_range=wtg_spec_inner_range)
         else:
             with np.errstate(divide='ignore', over='ignore'):
-                roughness = Shear._calc_roughness(slope=slope, intercept=intercept)
-                dist_values = np.log10(roughness)
-                median_key, median_target = dist_values, np.log10(np.median(roughness))
-            median_label = 'Median of timestamp profiles (z0 = {:.3g} m)'.format(np.median(roughness))
-            mean_label = 'Profile of mean wind speeds (z0 = {:.3g} m)'.format(
-                Shear._calc_roughness(slope=avg_slope, intercept=avg_intercept))
-            dist_inner_range = None if inner_range is None else np.log10(inner_range)
+                log_roughness = np.log10(Shear._calc_roughness(slope=slope, intercept=intercept))
             # roughness fitted to single timestamps can span hundreds of orders of magnitude, so only the central
             # 90% of values is shown
-            dist_kwargs = dict(bin_width=1, x_label='Roughness coefficient z0 [m]', log_scale=True,
-                               display_percentiles=(5, 95))
-        # measured wind speeds of the timestamp whose alpha (or roughness) is closest to the median, preferring
-        # timestamps where every height is valid
-        n_valid = np.isfinite(valid_wspds).sum(axis=1)
-        distance = np.where(n_valid == n_valid.max(), np.abs(median_key - median_target), np.inf)
-        median_idx = np.nanargmin(distance)
-        median_timestamp_wspds = valid_wspds[median_idx] / ref_wspd[median_idx]
-        median_timestamp = timestamps[median_idx]
-        if isinstance(median_timestamp, pd.Timestamp):
-            median_timestamp = median_timestamp.strftime('%Y-%m-%d %H:%M')
-        median_timestamp_label = 'Measured at median shear timestamp ({})'.format(median_timestamp)
-
-        mean_profile = Shear._fitted_profile(plot_heights, [avg_slope], [avg_intercept], calc_method)[0]
-        mean_profile = mean_profile / Shear._fitted_profile([reference_height], [avg_slope], [avg_intercept],
-                                                            calc_method)[0]
-
-        profile_plot = bw_plt.plot_shear_time_series_profile(
-            plot_heights, percentile_profiles, sample_profiles, heights, median_timestamp_wspds, mean_profile,
-            median_label=median_label, mean_label=mean_label, median_timestamp_label=median_timestamp_label,
-            reference_height=reference_height)
-        dist_plot = bw_plt.plot_shear_time_series_dist(dist_values, inner_range=dist_inner_range, **dist_kwargs)
+            dist_plot = bw_plt.plot_shear_time_series_dist(
+                log_roughness, bin_width=1, x_label='Roughness coefficient z0 [m]', log_scale=True,
+                display_percentiles=(5, 95),
+                wtg_spec_inner_range=None if wtg_spec_inner_range is None else np.log10(wtg_spec_inner_range))
         return profile_plot, dist_plot
 
     @staticmethod
