@@ -1,6 +1,6 @@
 import pandas as pd
 import numpy as np
-from brightwind.utils import utils, gis
+from brightwind.utils import utils, gis, brighthub
 from brightwind.load.station import MeasurementStation
 import datetime
 import requests
@@ -101,10 +101,10 @@ def _assemble_df_from_folder(source_folder, file_type, function_to_get_df, print
         df = function_to_get_df(file_name, **kwargs)
         assembled_df = pd.concat([assembled_df, df], verify_integrity=True)
         if print_progress:
-            print("{0} file read and appended".format(file_name))
+            print(f"{file_name} file read and appended")
         ctr = ctr + 1
     if print_progress:
-        print('Processed {0} files'.format(str(ctr)))
+        print(f'Processed {ctr} files')
     return assembled_df.sort_index()
 
 
@@ -539,7 +539,7 @@ class LoadBrightdata:
         except Exception:
             if response.status_code == 401:
                 raise Exception('Please check your BRIGHTDATA_USERNAME and BRIGHTDATA_PASSWORD are correct.')
-            raise Exception('Http code {}, something is wrong with the server.'.format(str(response.status_code)))
+            raise Exception(f'Http code {response.status_code}, something is wrong with the server.')
 
         nodes_list = []
         for node in json_response:
@@ -948,255 +948,6 @@ class LoadBrightdata:
             raise error
 
 
-class _BrighthubAuth:
-    """
-    This class is used to define general functions that are then called by LoadBrightHub. Functions in this
-    class are outside of LoadBrightHub and will be called only once during the analysis and this will avoid making
-    multiple login to the Brighthub user pool.
-    """
-
-    # List possible errors encountered on Login
-    __BRIGHTHUB_LOGIN_ERROR_MAP = {
-        "not_authorized": "The Brighthub Email or Password is incorrect",
-        "user_not_confirmed": "The User is not confirmed. Please confirm your email and try again.",
-        "unexpected_error": "An unexpected error occurred.",
-        "new_password_required": "Your password has expired or needs to be reset. "
-                                 "Kindly reset your Brighthub password and try again.",
-        "password_not_verified": "Could not verify your password. "
-                                 "Please ensure you have confirmed your email and the password is correct.",
-        "ms_sso_user": "Microsoft SSO users cannot authenticate using 'BRIGHTHUB_EMAIL' and 'BRIGHTHUB_PASSWORD'. "
-                       "Please migrate to API key authentication."
-    }
-    ID_TOKEN = ''
-    REFRESH_TOKEN = ''
-    USERNAME = ''
-    PASSWORD = ''
-    CLIENT_ID = ''
-    CLIENT_SECRET = ''
-
-    class BrighthubAuthError(Exception):
-        """Custom exception for Brighthub authentication failures."""
-        pass
-
-    @staticmethod
-    def _authenticate_with_client_credentials():
-        """
-        Authenticate a Brighthub user using the OAuth2 client credentials flow.
-
-        This method retrieves the Brighthub client ID and client secret from environmental
-        variables if not already assigned in the _BrighthubAuth class.
-
-        :rtype: str
-        :return: The JWT ID token for authenticated requests.
-        """
-
-        if not _BrighthubAuth.CLIENT_ID:
-            _BrighthubAuth.CLIENT_ID = utils.get_environment_variable('BRIGHTHUB_CLIENT_ID')
-
-        if not _BrighthubAuth.CLIENT_SECRET:
-            _BrighthubAuth.CLIENT_SECRET = utils.get_environment_variable('BRIGHTHUB_CLIENT_SECRET')
-
-        base_uri = os.getenv('BRIGHTHUB_BASE_URI', 'https://api.brighthub.io')
-        auth_url = f"{base_uri}/auth/token"
-        try:
-            response = requests.post(
-                url=auth_url,
-                auth=requests.auth.HTTPBasicAuth(_BrighthubAuth.CLIENT_ID, _BrighthubAuth.CLIENT_SECRET),
-                data={"grant_type": "client_credentials"},
-                timeout=10
-            )
-            response.raise_for_status()
-        except requests.exceptions.RequestException as e:
-            raise _BrighthubAuth.BrighthubAuthError(f"Network or connection error during authentication: {e}")
-
-        try:
-            token_data = response.json()
-        except ValueError:
-            raise _BrighthubAuth.BrighthubAuthError(f"Invalid JSON response from Brighthub: {response.text}")
-
-        if 'id_token' not in token_data:
-            raise _BrighthubAuth.BrighthubAuthError(f"Authentication failed, no id_token returned: {token_data}")
-
-        return token_data['id_token']
-
-    @staticmethod
-    def _get_cognito_request():
-        """
-        Function to form a request for Cognito Auth APIs
-        """
-        url = "https://cognito-idp.eu-west-1.amazonaws.com/"
-        headers = {
-            'X-Amz-Target': 'AWSCognitoIdentityProviderService.InitiateAuth',
-            'Content-Type': 'application/x-amz-json-1.1'
-        }
-        client_id = os.getenv("BRIGHTHUB_USER_POOL_CLIENT_ID", "3qkkpikve578cbok46p136au3g")
-
-        return url, headers, client_id
-    
-    @staticmethod
-    def _authenticate_with_basic_auth():
-        """Authenticate a Brighthub user using username and password (USER_PASSWORD_AUTH flow) 
-        via Cognito and return the ID token and refresh token.
-
-        :rtype: tuple
-        :return: A tuple containing the JWT ID token and refresh token for authenticated requests.
-        """
-        warnings.warn(
-            "Authentication using 'BRIGHTHUB_EMAIL' and 'BRIGHTHUB_PASSWORD' is deprecated in v2.4.0 and "
-            "will be removed in v3.0.0. \nPlease migrate to API key authentication. "
-            "Create and manage API keys at: https://brighthub.io/account-settings/settings. "
-            "After generating a key, set the environment variables 'BRIGHTHUB_CLIENT_ID' and "
-            "'BRIGHTHUB_CLIENT_SECRET'.",
-            FutureWarning
-        )
-        if not _BrighthubAuth.USERNAME:
-            _BrighthubAuth.USERNAME = utils.get_environment_variable('BRIGHTHUB_EMAIL')
-
-        if not _BrighthubAuth.PASSWORD:
-            _BrighthubAuth.PASSWORD = utils.get_environment_variable('BRIGHTHUB_PASSWORD')
-
-        url, headers, client_id = _BrighthubAuth._get_cognito_request()
-
-        body = {
-            "AuthParameters": {
-                "USERNAME": _BrighthubAuth.USERNAME,
-                "PASSWORD": _BrighthubAuth.PASSWORD
-            },
-            "AuthFlow": "USER_PASSWORD_AUTH",
-            "ClientId": client_id
-        }
-        response = requests.post(url, headers=headers, json=body)
-        login_response = response.json()
-        login_response_type = login_response.get("__type")
-
-        # a login error occurred
-        if login_response_type:
-            if login_response_type == "NotAuthorizedException":
-                raise _BrighthubAuth.BrighthubAuthError(
-                    _BrighthubAuth.__BRIGHTHUB_LOGIN_ERROR_MAP["not_authorized"])
-            elif login_response_type == "UserNotConfirmedException":
-                raise _BrighthubAuth.BrighthubAuthError(
-                    _BrighthubAuth.__BRIGHTHUB_LOGIN_ERROR_MAP["user_not_confirmed"])
-            elif 'This account is linked to Microsoft SSO' in login_response.get("message", ""):
-                raise _BrighthubAuth.BrighthubAuthError(
-                    _BrighthubAuth.__BRIGHTHUB_LOGIN_ERROR_MAP["ms_sso_user"])
-            else:
-                raise _BrighthubAuth.BrighthubAuthError(
-                    _BrighthubAuth.__BRIGHTHUB_LOGIN_ERROR_MAP["unexpected_error"])
-
-        # challenge returned
-        if login_response.get("ChallengeName"):
-            if login_response["ChallengeName"] == "NEW_PASSWORD_REQUIRED":
-                raise _BrighthubAuth.BrighthubAuthError(
-                    _BrighthubAuth.__BRIGHTHUB_LOGIN_ERROR_MAP["new_password_required"])
-            elif login_response["ChallengeName"] == "PASSWORD_VERIFIER":
-                raise _BrighthubAuth.BrighthubAuthError(
-                    _BrighthubAuth.__BRIGHTHUB_LOGIN_ERROR_MAP["password_verifier"])
-            else:
-                raise _BrighthubAuth.BrighthubAuthError(
-                    _BrighthubAuth.__BRIGHTHUB_LOGIN_ERROR_MAP["unexpected_error"])
-
-        # login successful
-        id_token = login_response['AuthenticationResult']['IdToken']
-        refresh_token = login_response['AuthenticationResult']['RefreshToken']
-        return id_token, refresh_token
-
-    @staticmethod
-    def _get_id_token():
-        """
-        Retrieve an ID token for authenticating BrightHub API requests.
-
-        This method attempts to authenticate using API client credentials if
-        `BRIGHTHUB_CLIENT_ID` and `BRIGHTHUB_CLIENT_SECRET` are available. If they
-        are not provided, it falls back to username/password authentication using
-        `BRIGHTHUB_EMAIL` and `BRIGHTHUB_PASSWORD`.
-
-        Username/password authentication is deprecated in v2.4.0 and will be removed in
-        v3.0.0. Users should migrate to API key–based authentication.
-
-        Upon success, this method stores the resulting ID token (and refresh token,
-        when applicable) in the class-level attributes `ID_TOKEN` and
-        `REFRESH_TOKEN`. In case of authentication failure, an appropriate
-        exception is raised by the underlying authentication method.
-
-        :rtype: dict
-        :return: An empty dictionary upon successful authentication.
-        """
-        if _BrighthubAuth.REFRESH_TOKEN:
-            try:
-                _BrighthubAuth._brighthub_refresh_token()
-                return {}
-            except Exception:
-                # If refresh fails, proceed to re-authenticate
-                pass
-
-        # Preferred authentication flow: client credentials (API key)
-        try:
-            _BrighthubAuth.ID_TOKEN = _BrighthubAuth._authenticate_with_client_credentials()
-            return {}
-        
-        except Exception as e:
-            if str(e) in [
-                f'BRIGHTHUB_CLIENT_ID environmental variable is not set.',
-                f'BRIGHTHUB_CLIENT_SECRET environmental variable is not set.'
-            ]:
-                # Fallback to basic auth if client credentials are not provided
-                # This method is depreciated in v2.4.0 and will be removed in v3.0.0
-                _BrighthubAuth.ID_TOKEN, _BrighthubAuth.REFRESH_TOKEN = _BrighthubAuth._authenticate_with_basic_auth()
-            else:
-                raise e
-
-        return {}
-
-    @staticmethod
-    def _brighthub_refresh_token():
-        """
-        Function to generate a new token if the current id_token has expired. The new tokens are assigned to the global
-        variables ID_TOKEN, REFRESH_TOKEN.
-        In case of an error, an error message will be returned.
-        """
-        warnings.warn(
-            "Refresh token authentication is depreciated in v2.4.0 and will be removed in v3.0.0. "
-            "Please migrate to API key authentication.",
-            DeprecationWarning,
-            stacklevel=3
-        )
-        url, headers, cognito_client_id = _BrighthubAuth._get_cognito_request()
-
-        body = {
-            "AuthParameters": {
-                "REFRESH_TOKEN": _BrighthubAuth.REFRESH_TOKEN
-            },
-            "AuthFlow": "REFRESH_TOKEN_AUTH",
-            "ClientId": cognito_client_id
-        }
-        response = requests.post(url, headers=headers, json=body)
-        login_response = response.json()
-
-        # a login error occurred
-        if login_response.get("__type"):
-            if login_response["__type"] == "NotAuthorizedException":
-                raise ImportError(_BrighthubAuth.__BRIGHTHUB_LOGIN_ERROR_MAP["not_authorized"])
-            elif login_response["__type"] == "UserNotConfirmedException":
-                raise ImportError(_BrighthubAuth.__BRIGHTHUB_LOGIN_ERROR_MAP["user_not_confirmed"])
-            else:
-                raise ImportError(_BrighthubAuth.__BRIGHTHUB_LOGIN_ERROR_MAP["unexpected_error"])
-
-        id_token = login_response['AuthenticationResult']['IdToken']
-        _BrighthubAuth.ID_TOKEN = id_token
-        new_refresh_token = ""
-
-        if login_response['AuthenticationResult'].get('RefreshToken'):
-            new_refresh_token = login_response['AuthenticationResult']['RefreshToken']
-
-        # add the refresh token only if it has been generated again
-        # this functionality hasn't been tested as we could not replicate an expired refresh token
-        if new_refresh_token:
-            _BrighthubAuth.REFRESH_TOKEN = new_refresh_token
-
-        return {}
-
-
 class LoadBrightHub:
     """
     LoadBrightHub allows you to pull metadata and timeseries data of measurements from the BrightHub
@@ -1220,38 +971,27 @@ class LoadBrightHub:
 
     """
 
-    __BASE_URI = os.getenv('BRIGHTHUB_BASE_URI', 'https://api.brighthub.io')
-
     @staticmethod
     def _brighthub_request(url_end, params=None):
         """
+        Deprecated in v2.8.0 and will be removed in v3.0.0. Use brightwind.brighthub.request() instead.
+
         Function to make a GET request to the Brighthub endpoints
 
-        :param url_end:     The end of the url to be concatenated with the __BASE_URI in order to make the request
+        :param url_end:     The end of the url to be concatenated with the base URI in order to make the request
         :type url_end:      str
         :param params:      Optional. A dictionary, list of tuples or bytes to send as a query string. Default None
         :type params:       dict, list(tuples), bytes
-        :return response:   The requests response object returned by requests.get()
+        :return response:   The requests response object
         :rtype:             requests.Response object
         """
-      
-        if not _BrighthubAuth.ID_TOKEN:
-            _BrighthubAuth._get_id_token()
-
-        url = "{}{}".format(LoadBrightHub.__BASE_URI, url_end)
-        headers = {"authorization": _BrighthubAuth.ID_TOKEN}
-
-        response = requests.get(url=url, headers=headers, params=params)
-
-        # If there is an auth error due to expired token
-        if response.status_code == 401 and response.json().get("message") == "The incoming token has expired":
-            # Authenticate again
-            _BrighthubAuth._get_id_token()
-            headers = {"authorization": _BrighthubAuth.ID_TOKEN}
-            # Make the request again
-            response = requests.get(url=url, headers=headers, params=params)
-
-        return response
+        warnings.warn(
+            "LoadBrightHub._brighthub_request is deprecated in v2.8.0 and will be removed in v3.0.0. "
+            "\nPlease use brightwind.brighthub.request(url_extension, params=params) instead.",
+            FutureWarning,
+            stacklevel=2
+        )
+        return brighthub.request(url_end, params=params)
 
     @staticmethod
     def get_plants(plant_type=None, plant_uuid=None):
@@ -1298,13 +1038,13 @@ class LoadBrightHub:
         plants = None
         if plant_type is None and plant_uuid is None:
             # get all
-            plants = LoadBrightHub._brighthub_request(url_end="/plants")
+            plants = brighthub.request("/plants")
         elif plant_type in ['onshore_wind', 'offshore_wind', 'solar'] and plant_uuid is None:
             # get all for a specific plant_type
-            plants = LoadBrightHub._brighthub_request(url_end="/plants", params={'plant_type_id': plant_type})
+            plants = brighthub.request("/plants", params={'plant_type_id': plant_type})
         elif plant_uuid is not None:
             # get all for plant_uuid
-            plants = LoadBrightHub._brighthub_request(url_end="/plants/{}".format(plant_uuid))
+            plants = brighthub.request(f"/plants/{plant_uuid}")
 
         if plants.headers.get('content-type') != 'application/json.':
             plants.raise_for_status()
@@ -1383,15 +1123,14 @@ class LoadBrightHub:
         measurement_locations = None
         if plant_uuid is None and measurement_station_uuid is None:
             # get all
-            measurement_locations = LoadBrightHub._brighthub_request(url_end="/measurement-locations")
+            measurement_locations = brighthub.request("/measurement-locations")
         elif plant_uuid is not None and measurement_station_uuid is None:
             # get all for plant_uuid
-            measurement_locations = LoadBrightHub._brighthub_request(url_end="/measurement-locations",
-                                                                     params={'plant_uuid': plant_uuid})
+            measurement_locations = brighthub.request("/measurement-locations",
+                                                      params={'plant_uuid': plant_uuid})
         elif measurement_station_uuid is not None:
             # get for measurement_station_uuid
-            measurement_locations = LoadBrightHub._brighthub_request(
-                url_end="/measurement-locations/{}".format(measurement_station_uuid))
+            measurement_locations = brighthub.request(f"/measurement-locations/{measurement_station_uuid}")
 
         if measurement_locations.headers.get('content-type') != 'application/json.':
             measurement_locations.raise_for_status()
@@ -1436,8 +1175,7 @@ class LoadBrightHub:
                                                                         'end_date': '2016-12-19T23:01:00'}
         :rtype:                          dict
         """
-        start_end_dates = LoadBrightHub._brighthub_request(
-            url_end="/measurement-locations/{}/start-end-dates".format(measurement_station_uuid))
+        start_end_dates = brighthub.request(f"/measurement-locations/{measurement_station_uuid}/start-end-dates")
 
         if start_end_dates.headers.get('content-type') != 'application/json.':
             start_end_dates.raise_for_status()
@@ -1452,7 +1190,7 @@ class LoadBrightHub:
         """
         Get the IEA Wind: Task 43 WRA Data Model for the measurement station.
 
-        Information about the data model can be found at: https://github.com/IEA-Task-43/digital_wra_data_standard
+        Information about the data model can be found at: https://github.com/iea-wind-digitalisation/wra-data-model
 
         Once the data model is retrieved you can use the brightwind MeasurementStation class to view and
         use the data from it.
@@ -1477,8 +1215,7 @@ class LoadBrightHub:
             demo_mast.get_table()
 
         """
-        data_model = LoadBrightHub._brighthub_request(
-            url_end="/measurement-locations/{}/data-model".format(measurement_station_uuid))
+        data_model = brighthub.request(f"/measurement-locations/{measurement_station_uuid}/data-model")
 
         if data_model.headers.get('content-type') != 'application/json.':
             data_model.raise_for_status()
@@ -1509,8 +1246,8 @@ class LoadBrightHub:
         date_from = LoadBrightHub.__date_to_datetime_str(date_from)
         date_to = LoadBrightHub.__date_to_datetime_str(date_to)
 
-        return LoadBrightHub._brighthub_request(
-            url_end=f"/measurement-locations/{measurement_station_uuid}/timeseries-data",
+        return brighthub.request(
+            f"/measurement-locations/{measurement_station_uuid}/timeseries-data",
             params={"date_from": date_from, "date_to": date_to, "file_extension": file_extension})
 
     @staticmethod
@@ -1597,7 +1334,7 @@ class LoadBrightHub:
         # 503 error is returned when the timeseries data file is being assembled by Brighthub.
         # This is to ensure that only the most up to date data can be downloaded.
         assembly_in_progress_err_msg = 'The server is currently busy assembling the timeseries file.'
-        if response.status_code == 503 and assembly_in_progress_err_msg in response_json.get('details'):
+        if response.status_code == 503 and assembly_in_progress_err_msg in response_json.get('details', ''):
             retry_after = int(response.headers.get('Retry-After', 60))  # default retry after default 60 seconds
             for _ in range(4):  # attempt 4 more times
                 time.sleep(retry_after)  # wait before retrying
@@ -1605,19 +1342,19 @@ class LoadBrightHub:
                     measurement_station_uuid, date_from, date_to, file_extension
                 )
                 response_json = response.json()
-                if response.status_code == 503 and assembly_in_progress_err_msg in response_json.get('details'):
+                if response.status_code == 503 and assembly_in_progress_err_msg in response_json.get('details', ''):
                     retry_after *= 2  # double the retry time for each attempt
                     continue  # try again
                 else:
                     # Either the call was a success or there was a different error.
                     break  # exit for loop
             # Raise the 503 error if all the attempts have been used up.
-            if response.status_code == 503 and assembly_in_progress_err_msg in response_json.get('details'):
+            if response.status_code == 503 and assembly_in_progress_err_msg in response_json.get('details', ''):
                 raise ValueError(f"{response_json.get('error', '')}. {response_json.get('details', '')}")
 
         if response.status_code == 404 and 'details' in response_json:  # other BrightHub specific errors.
             raise ValueError(f"{response_json.get('error', '')}. {response_json.get('details', '')}")
-        elif 'error' in response_json:
+        elif response.status_code >= 400 or 'error' in response_json:
             raise ValueError(f"Unexpected error: Status Code {response.status_code}. {response.text}")
 
         presigned_url = response_json["url"]
@@ -1666,8 +1403,7 @@ class LoadBrightHub:
             data_clnd = bw.apply_cleaning(data, cleaning_log, sensor_col_name='MeasurementName',
                                           date_from_col_name='DateFrom', date_to_col_name='DateTo')
         """
-        response = LoadBrightHub._brighthub_request(
-            url_end=f"/measurement-locations/{measurement_station_uuid}/cleaning-log")
+        response = brighthub.request(f"/measurement-locations/{measurement_station_uuid}/cleaning-log")
         response_json = response.json()
 
         # error handling
@@ -1679,7 +1415,7 @@ class LoadBrightHub:
             raise ValueError(f"{response_json.get('error', '')}. {response_json.get('details', '')}")
         if response.status_code == 500 and 'details' in response_json:  # unexpected server error
             raise ValueError(f"{response_json.get('error', '')}. {response_json.get('details', '')}")
-        elif 'error' in response_json:
+        elif response.status_code >= 400 or 'error' in response_json:
             raise ValueError(f"Unexpected error: Status Code {response.status_code}. {response.text}")
 
         presigned_url = response_json["url"]
@@ -1719,8 +1455,7 @@ class LoadBrightHub:
             data_cleaned = bw.apply_cleaning_rules(data, cleaning_rules_json)
 
         """
-        response = LoadBrightHub._brighthub_request(
-            url_end="/measurement-locations/{}/cleaning-rules".format(measurement_station_uuid))
+        response = brighthub.request(f"/measurement-locations/{measurement_station_uuid}/cleaning-rules")
         response_json = response.json()
 
         # error handling
@@ -1732,7 +1467,7 @@ class LoadBrightHub:
             raise ValueError(f"{response_json.get('error', '')}. {response_json.get('details', '')}")
         if response.status_code == 500 and 'details' in response_json:  # unexpected server error
             raise ValueError(f"{response_json.get('error', '')}. {response_json.get('details', '')}")
-        elif 'error' in response_json:
+        elif response.status_code >= 400 or 'error' in response_json:
             raise ValueError(f"Unexpected error: Status Code {response.status_code}. {response.text}")
 
         return response_json
@@ -1757,8 +1492,8 @@ class LoadBrightHub:
                                     of the nodes.
         :rtype:                     list(dict)
         """
-        response = LoadBrightHub._brighthub_request(
-            url_end=f"/reanalysis/{reanalysis_name}/nodes",
+        response = brighthub.request(
+            f"/reanalysis/{reanalysis_name}/nodes",
             params={"min_latitude_ddeg": min_latitude_ddeg,
                     "max_latitude_ddeg": max_latitude_ddeg,
                     "min_longitude_ddeg": min_longitude_ddeg,
@@ -1776,7 +1511,7 @@ class LoadBrightHub:
             raise ValueError(f"{response_json.get('error', '')}. {response_json.get('details', '')}")
         if response.status_code == 500 and 'details' in response_json:  # unexpected server error
             raise ValueError(f"{response_json.get('error', '')}. {response_json.get('details', '')}")
-        elif 'error' in response_json:
+        elif response.status_code >= 400 or 'error' in response_json:
             raise ValueError(f"Unexpected error: Status Code {response.status_code}. {response.text}")
 
         return response_json
@@ -1849,8 +1584,8 @@ class LoadBrightHub:
         :return:                         A tuple of a MeasurementStation object and the timeseries in a DataFrame.
         :rtype:                          tuple(MeasurementStation, pandas.DataFrame)
         """
-        response = LoadBrightHub._brighthub_request(
-            url_end=f"/reanalysis/{reanalysis_name}/nodes/{latitude_ddeg}/{longitude_ddeg}/data",
+        response = brighthub.request(
+            f"/reanalysis/{reanalysis_name}/nodes/{latitude_ddeg}/{longitude_ddeg}/data",
             params={"date_from": LoadBrightHub.__date_to_datetime_str(date_from),
                     "date_to": LoadBrightHub.__date_to_datetime_str(date_to),
                     "variables": LoadBrightHub.__parse_variables(variables)})
@@ -1865,7 +1600,7 @@ class LoadBrightHub:
             raise ValueError(f"{response_json.get('error', '')}. {response_json.get('details', '')}")
         if response.status_code == 500 and 'details' in response_json:  # unexpected server error
             raise ValueError(f"{response_json.get('error', '')}. {response_json.get('details', '')}")
-        elif 'error' in response_json:
+        elif response.status_code >= 400 or 'error' in response_json:
             raise ValueError(f"Unexpected error: Status Code {response.status_code}. {response.text}")
 
         node_metadata = (response_json['metadata'] if return_metadata_json
@@ -3013,3 +2748,16 @@ def apply_cleaning_windographer(data, windog_cleaning_file, inplace=False, flags
         pd.options.mode.chained_assignment = 'warn'
 
     return data
+
+
+def __getattr__(name):
+    # Keep the legacy private location of the BrightHub authentication class working until v3.0.0.
+    if name == '_BrighthubAuth':
+        warnings.warn(
+            "brightwind.load.load._BrighthubAuth is deprecated in v2.8.0 and will be removed in v3.0.0. "
+            "\nPlease use brightwind.brighthub.get_id_token() to get the BrightHub ID token.",
+            FutureWarning,
+            stacklevel=2
+        )
+        return brighthub._Auth
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
