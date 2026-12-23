@@ -127,6 +127,10 @@ class Shear:
             Applies shear calculated to a wind speed time series and scales wind speed from one height to
             another for each matching timestamp.
 
+            Timestamps where this object has no valid alpha or roughness coefficient are NaN in the output, and a
+            warning gives how many. These are timestamps where too few wind speeds were valid to calculate shear, or
+            outside the period the shear was calculated for. If height equals shear_to, wspds is returned unchanged.
+
            :param self: TimeSeries object to use when applying shear to the data.
            :type self: TimeSeries object
            :param wspds: Wind speed time series to apply shear to.
@@ -136,7 +140,7 @@ class Shear:
            :param shear_to: height to which wspds should be scaled to.
            :type shear_to: float
            :return: a pandas.Series of the scaled wind speeds for every timestamp of wspds, sorted by time.
-                    NaN where the wind speed can't be scaled.
+                    NaN where wspds is NaN, or where there is no valid shear for that timestamp.
            :rtype: pandas.Series
 
             **Example Usage**
@@ -155,9 +159,21 @@ class Shear:
                 # Scale wind speeds using calculated exponents
                 timeseries_power_law.apply(data['Spd40mN'], height=40, shear_to=70)
                 timeseries_log_law.apply(data['Spd40mN'], height=40, shear_to=70)
+
+                # Use the average shear where there is no valid timeseries shear for a timestamp
+                average_power_law = bw.Shear.Average(anemometers, heights)
+                scaled = timeseries_power_law.apply(data['Spd40mN'], height=40, shear_to=70)
+                scaled = scaled.fillna(average_power_law.apply(data['Spd40mN'], height=40, shear_to=70))
                """
 
-            return Shear._apply(self, wspds, height, shear_to)
+            scaled = Shear._apply(self, wspds, height, shear_to)
+            wspds = wspds.sort_index()
+            no_shear = scaled.isna() & wspds.notna()
+            if no_shear.any():
+                warnings.warn(f"{no_shear.sum()} of {wspds.notna().sum()} timestamps of '{scaled.name}' wind speed "
+                              f"({100 * no_shear.sum() / wspds.notna().sum():.1f}%) have no valid timeseries shear "
+                              f"and are NaN in the output.", UserWarning, stacklevel=2)
+            return scaled
 
     class TimeOfDay:
 
@@ -379,7 +395,7 @@ class Shear:
         def apply(self, wspds, height, shear_to):
             """
             Applies shear calculated to a wind speed time series by time of day (and optionally by month) to scale
-            wind speed from one height to another.
+            wind speed from one height to another. If height equals shear_to, wspds is returned unchanged.
 
            :param self: TimeOfDay object to use when applying shear to the data.
            :type self: TimeOfDay object
@@ -520,6 +536,7 @@ class Shear:
         def apply(self, wspds, height, shear_to):
             """
             Applies average shear calculated to a wind speed time series to scale wind speed from one height to another.
+            If height equals shear_to, wspds is returned unchanged.
 
            :param self: Average object to use when applying shear to the data.
            :type self: Average object
@@ -684,7 +701,7 @@ class Shear:
         def apply(self, wspds, wdir, height, shear_to):
             """
             Applies shear calculated to a wind speed time series by wind direction to scale
-            wind speed from one height to another.
+            wind speed from one height to another. If height equals shear_to, wspds is returned unchanged.
 
             :param self: BySector object to use when applying shear to the data
             :type self: BySector object
@@ -929,6 +946,13 @@ class Shear:
 
     @staticmethod
     def _apply(self, wspds, height, shear_to, wdir=None):
+        new_name = wspds.name + '_scaled_to_' + str(shear_to) + 'm'
+        if height == shear_to:
+            # no scaling needed, so return the input whatever the shear, in the same order as when scaling
+            if self.origin != 'Average':
+                wspds = wspds.sort_index()
+            return wspds.rename(new_name)
+
         scaled_wspds = pd.Series([], dtype='float64')
         result = pd.Series([], dtype='float64')
 
@@ -1038,7 +1062,6 @@ class Shear:
                 result = Shear._scale(wspds=wspds, height=height, shear_to=shear_to,
                                       calc_method=self.calc_method, roughness=self._roughness)
 
-        new_name = wspds.name + '_scaled_to_' + str(shear_to) + 'm'
         result.rename(new_name, inplace=True)
         return result
 

@@ -336,6 +336,57 @@ def test_time_series_apply():
     assert scaled['2016-06-01':'2016-12-31'].notna().any()
 
 
+def test_time_series_apply_no_shear_warning():
+    anemometers = DATA[['Spd80mN', 'Spd60mN', 'Spd40mN']]
+    heights = [80, 60, 40]
+    wspd = DATA['Spd40mS']
+    # shear only calculated for part of the data, so timestamps outside it have no timeseries shear
+    for calc_method in ['power_law', 'log_law']:
+        shear_by_ts = bw.Shear.TimeSeries(anemometers['2016-06-01':'2016-12-31'], heights, calc_method=calc_method,
+                                          plot=False)
+        with pytest.warns(UserWarning, match="have no valid timeseries shear") as record:
+            scaled = shear_by_ts.apply(wspd, 40, 80)
+        no_shear = scaled.isna() & wspd.notna()
+        assert no_shear.sum() > 0
+        message = [str(w.message) for w in record if 'no valid timeseries shear' in str(w.message)]
+        assert message == [f"{no_shear.sum()} of {wspd.notna().sum()} timestamps of 'Spd40mS_scaled_to_80m' wind "
+                           f"speed ({100 * no_shear.sum() / wspd.notna().sum():.1f}%) have no valid timeseries shear "
+                           f"and are NaN in the output."]
+        # the NaN timestamps can be filled by chaining another shear method
+        average = bw.Shear.Average(anemometers, heights, calc_method=calc_method)
+        filled = scaled.fillna(average.apply(wspd, 40, 80))
+        pd.testing.assert_series_equal(filled[~no_shear], scaled[~no_shear])
+        pd.testing.assert_series_equal(filled[no_shear], average.apply(wspd, 40, 80)[no_shear])
+        assert filled[wspd.notna()].notna().all()
+
+
+def test_apply_same_height():
+    # scaling to the same height returns the input, whatever the shear
+    anemometers = DATA[['Spd80mS', 'Spd60mS', 'Spd40mS']]
+    heights = [80, 60, 40]
+    wspd = DATA['Spd40mN']
+    directions = DATA['Dir78mS']
+    shuffled = wspd.sample(frac=1, random_state=0)
+    expected = wspd.rename('Spd40mN_scaled_to_70m')
+    for calc_method in ['power_law', 'log_law']:
+        shear_objs = [bw.Shear.TimeSeries(anemometers, heights, calc_method=calc_method, plot=False),
+                      bw.Shear.Average(anemometers, heights, calc_method=calc_method),
+                      bw.Shear.TimeOfDay(anemometers, heights, calc_method=calc_method),
+                      bw.Shear.BySector(anemometers, heights, directions, calc_method=calc_method)]
+        for shear_obj in shear_objs:
+            if shear_obj.origin == 'BySector':
+                scaled = shear_obj.apply(wspd, directions, 70, 70)
+                scaled_shuffled = shear_obj.apply(shuffled, directions, 70, 70)
+            else:
+                scaled = shear_obj.apply(wspd, 70, 70)
+                scaled_shuffled = shear_obj.apply(shuffled, 70, 70)
+            label = f'{shear_obj.origin} {calc_method}'
+            pd.testing.assert_series_equal(scaled, expected, obj=label)
+            # Average keeps the input order, the others sort by time
+            expected_shuffled = shuffled.rename(expected.name) if shear_obj.origin == 'Average' else expected
+            pd.testing.assert_series_equal(scaled_shuffled, expected_shuffled, obj=label + ' shuffled')
+
+
 def test_time_series():
     # Specify columns in data which contain the anemometer measurements from which to calculate shear
     anemometers = DATA[['Spd80mN', 'Spd60mN', 'Spd40mN']]

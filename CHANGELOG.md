@@ -17,7 +17,7 @@ XX-Xxx-2026
 1. 
 
 ### Bug Fixes
-1. 
+1. Fixed `apply()` on `Shear` objects dropping timestamps or returning NaN when `height` equals `shear_to`. It now returns the input wind speeds unchanged. ([#662](https://github.com/brightwind-dev/brightwind/issues/662))
 
 ### Deprecated
 1. 
