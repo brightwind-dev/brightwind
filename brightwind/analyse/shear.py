@@ -49,8 +49,8 @@ class Shear:
                                     that timestamp, so different timestamps can use different height ranges. As shear
                                     changes with height, if the top anemometer is often missing the results will be
                                     weighted towards shear at lower heights, which could bias wind speeds scaled to
-                                    hub height using apply(). Check 'height_combinations' to see which heights were
-                                    used together and how often.
+                                    hub height using apply(). Check 'heights_used' to see how often each height was
+                                    used.
            :type maximise_data:     bool
            :param plot:             If True (default), the average wind profile plot is generated. If False, no plot is
                                     generated and the 'plot' attribute is None, which saves time on large datasets.
@@ -86,9 +86,9 @@ class Shear:
                 timeseries_power_law.wspds
                 timeseries_log_law.wspds
 
-                # View which heights were used together, with the mean alpha or median roughness for each
-                timeseries_power_law.height_combinations
-                timeseries_log_law.height_combinations
+                # View how many of the timestamps used to calculate shear included each height
+                timeseries_power_law.heights_used
+                timeseries_log_law.heights_used
 
                 # View other information
                 pprint.pprint(timeseries_power_law.info)
@@ -133,9 +133,7 @@ class Shear:
             self.origin = 'TimeSeries'
             self.calc_method = calc_method
             self.wspds = wspds
-            shear = self._alpha if calc_method == 'power_law' else self._roughness
-            self.height_combinations = Shear._height_combinations(valid_by_height.loc[valid_mask],
-                                                                  shear.loc[valid_mask], calc_method)
+            self.heights_used = Shear._heights_used(valid_by_height.loc[valid_mask])
             self.info = Shear._create_info(self, heights=heights, cvg=cvg, min_speed=min_speed,
                                            maximise_data=maximise_data)
 
@@ -1187,32 +1185,20 @@ class Shear:
         return Shear._valid_by_height(valid_wspds, heights).sum(axis=1)
 
     @staticmethod
-    def _height_combinations(valid_by_height, shear, calc_method):
+    def _heights_used(valid_by_height: pd.DataFrame) -> pd.DataFrame:
         """
-        Summarise which combinations of heights were used to calculate shear, how often each was used and the mean
-        alpha or median roughness coefficient calculated from each.
+        Summarise how many of the timestamps used to calculate shear included each height.
 
         :param valid_by_height: Boolean DataFrame with one column per height, True where that height was used, for
                                 each timestamp shear was calculated for.
         :type valid_by_height:  pandas.DataFrame
-        :param shear:           Alpha or roughness coefficient for the same timestamps.
-        :type shear:            pandas.Series
-        :param calc_method:     Either 'power_law' or 'log_law'.
-        :type calc_method:      str
-        :return:                One row per combination of heights, most used first, with a True/False column for
-                                each height and columns for the count, percentage of timestamps and the mean alpha
-                                or median roughness coefficient.
+        :return:                One row per height, in ascending order, with the count and percentage of the
+                                timestamps that included that height.
         :rtype:                 pandas.DataFrame
         """
-        combinations = valid_by_height.rename(columns=lambda height: f'{height:g} m')
-        grouped = shear.groupby([combinations[col] for col in combinations.columns])
-        table = grouped.size().rename('count').to_frame()
-        table['percent'] = (100 * table['count'] / table['count'].sum()).round(1)
-        if calc_method == 'power_law':
-            table['mean_alpha'] = grouped.mean()
-        else:
-            table['median_roughness'] = grouped.median()
-        return table.sort_values('count', ascending=False).reset_index()
+        count = valid_by_height.sum()
+        return pd.DataFrame({'height': count.index, 'count': count.values,
+                             'percent': (100 * count.values / len(valid_by_height)).round(1)})
 
     @staticmethod
     def _valid_wsp_data_error_msg(wspds, min_speed, maximise_data=False, heights=None):
@@ -1282,7 +1268,7 @@ class Shear:
         if self.calc_method == 'log_law':
             output_data['roughness'] = self.roughness
         if self.origin == 'TimeSeries':
-            output_data['height_combinations'] = self.height_combinations
+            output_data['heights_used'] = self.heights_used
 
         info['input data'] = input_data
         info['output data'] = output_data

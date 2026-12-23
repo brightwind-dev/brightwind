@@ -300,29 +300,21 @@ def test_calc_linear_fit():
     assert np.isnan(slope).all() and np.isnan(intercept).all()
 
 
-def assert_height_combinations(shear, valid, heights, values):
+def assert_heights_used(shear, valid, heights):
     """
-    Check TimeSeries.height_combinations against a count of each combination of valid heights.
+    Check TimeSeries.heights_used against a count of the valid timestamps at each height.
 
     valid is a boolean array with one row per timestamp shear was calculated for and one column per different height,
-    in the order of heights, and values are the alpha or roughness coefficients for the same timestamps.
+    in the order of heights.
     """
-    table = shear.height_combinations
-    assert shear.info['output data']['height_combinations'] is table
-    stat = 'mean_alpha' if shear.calc_method == 'power_law' else 'median_roughness'
-    order = np.argsort(heights)
-    height_cols = [f'{heights[i]} m' for i in order]
-    valid = valid[:, order]
-    assert list(table.columns) == height_cols + ['count', 'percent', stat]
-    assert table['count'].is_monotonic_decreasing
-    assert table['count'].sum() == len(valid)
-    assert len(table) == len(np.unique(valid, axis=0))
+    table = shear.heights_used
+    assert shear.info['output data']['heights_used'] is table
+    assert list(table.columns) == ['height', 'count', 'percent']
+    assert table['height'].tolist() == sorted(heights)
     for _, row in table.iterrows():
-        rows = (valid == row[height_cols].values.astype(bool)).all(axis=1)
-        assert row['count'] == rows.sum()
-        assert row['percent'] == round(100 * rows.sum() / len(valid), 1)
-        expected = values[rows].mean() if stat == 'mean_alpha' else np.median(values[rows])
-        np.testing.assert_allclose(row[stat], expected, rtol=1e-12)
+        used = valid[:, heights.index(row['height'])]
+        assert row['count'] == used.sum()
+        assert row['percent'] == round(100 * used.sum() / len(used), 1)
 
 
 def test_time_series_maximise_data():
@@ -358,13 +350,12 @@ def test_time_series_maximise_data():
         complete = valid.all(axis=1)
         np.testing.assert_allclose(shear_max[complete].values, shear_all[complete].values, rtol=0, atol=1e-12)
         assert shear_max[valid.sum(axis=1) < 2].isna().all()
-        # with maximise_data=False only the combination of all heights is used
-        assert len(all_heights.height_combinations) == 1
-        assert all_heights.height_combinations['percent'].iloc[0] == 100
-        assert_height_combinations(all_heights, valid[complete], heights, shear_all[complete].values)
+        # with maximise_data=False every height is used at every timestamp
+        assert all_heights.heights_used['percent'].tolist() == [100, 100, 100]
+        assert_heights_used(all_heights, valid[complete], heights)
         used = valid.sum(axis=1) >= 2
-        assert_height_combinations(maximised, valid[used], heights, shear_max[used].values)
-        assert len(maximised.height_combinations) == 4
+        assert_heights_used(maximised, valid[used], heights)
+        assert (maximised.heights_used['percent'] < 100).all()
 
         # timestamps with two valid heights use only those two
         if calc_method == 'power_law':
@@ -432,8 +423,7 @@ def test_time_series_maximise_data_no_overlap():
         assert values.notna().sum() == two_valid.sum() > 0
         assert values[~two_valid].isna().all()
         assert shear.info['input data']['maximise_data'] is True
-        assert_height_combinations(shear, valid[two_valid], heights, values[two_valid].values)
-        assert shear.height_combinations[['40 m', '60 m', '80 m']].sum(axis=1).eq(2).all()
+        assert_heights_used(shear, valid[two_valid], heights)
         if calc_method == 'power_law':
             expected = np.log(u1 / u2) / np.log(z1 / z2)
             np.testing.assert_allclose(values[two_valid].values, expected, rtol=0, atol=1e-12)
@@ -452,8 +442,8 @@ def test_time_series_maximise_data_no_overlap():
         values = shear.alpha if calc_method == 'power_law' else shear.roughness
         assert values.notna().sum() == used.sum() > 0
         assert values[~used].isna().all()
-        assert_height_combinations(shear, valid[used], heights, values[used].values)
-        assert shear.height_combinations[['40 m', '60 m', '80 m']].values.tolist() == [[False, True, True]]
+        assert_heights_used(shear, valid[used], heights)
+        assert shear.heights_used['percent'].tolist() == [0, 100, 100]
         if calc_method == 'power_law':
             expected = np.log(u1 / u2) / np.log(80 / 60)
             np.testing.assert_allclose(values[used].values, expected, rtol=0, atol=1e-12)
@@ -479,10 +469,9 @@ def test_time_series_maximise_data_same_height():
     assert shear.alpha[only_80m].isna().all()
     expected_cvg = bw.coverage(pd.Series(1, index=anemometers.index[used], name='count'), period='1YS').sum()
     assert shear.info['output data']['concurrent_period'] == float("{:.3f}".format(expected_cvg))
-    # the two 80 m sensors are one height in the combinations
+    # the two 80 m sensors are one row in heights_used
     by_height = np.column_stack([valid[used, 0] | valid[used, 1], valid[used, 2]])
-    assert_height_combinations(shear, by_height, [80, 60], shear.alpha[used].values)
-    assert len(shear.height_combinations) == 1
+    assert_heights_used(shear, by_height, [80, 60])
 
 
 def test_time_series_full_data():
