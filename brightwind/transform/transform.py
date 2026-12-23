@@ -22,8 +22,7 @@ __all__ = ['average_data_by_period',
            'offset_wind_direction',
            'selective_avg',
            'offset_timestamps',
-           'get_logger_utc_offsets',
-           'convert_timestamps_to_utc',
+           'convert_measurement_station_timestamps_to_utc',
            'apply_wspd_slope_offset_adj',
            'apply_device_orientation_offset']
 
@@ -1849,7 +1848,7 @@ def _format_timestamps(timestamps: pd.DatetimeIndex, max_shown: int = 10) -> str
     return text
 
 
-def get_logger_utc_offsets(
+def _get_logger_utc_offsets(
         measurement_station: MeasurementStation, logger_serial_numbers: Optional[List[str]] = None,
         data_end_date: Optional[Union[str, pd.Timestamp]] = None
         ) -> List[Dict[str, Any]]:
@@ -1892,21 +1891,6 @@ def get_logger_utc_offsets(
     :raises TypeError:              If `measurement_station` is not a `bw.MeasurementStation`.
     :raises ValueError:             If a serial number in `logger_serial_numbers` is not one of the station's
                                     loggers.
-
-    **Example usage**
-    ::
-        import brightwind as bw
-
-        measurement_station = bw.MeasurementStation(bw.demo_datasets.demo_wra_data_model)
-        bw.get_logger_utc_offsets(measurement_station)
-
-        # Use only the logger with serial number '1234567'
-        bw.get_logger_utc_offsets(measurement_station, logger_serial_numbers=['1234567'])
-
-        # Order overlapping loggers with configs with no date_to taken to run to the end of the data
-        data = bw.load_csv(bw.demo_datasets.demo_data)
-        bw.get_logger_utc_offsets(measurement_station, data_end_date=data.index[-1])
-
     """
     if not isinstance(measurement_station, MeasurementStation):
         raise TypeError("'measurement_station' must be a bw.MeasurementStation, not {}."
@@ -1999,7 +1983,7 @@ def _logger_utc_offset_timeline(
     :type priority:         list
     :param warn_overlaps:   If True, warn about pieces where loggers with different offsets from UTC overlap.
     :type warn_overlaps:    bool
-    :return:                The timeline, see `get_logger_utc_offsets()`.
+    :return:                The timeline, see `_get_logger_utc_offsets()`.
     :rtype:                 list[dict]
     """
     candidates = [
@@ -2049,24 +2033,21 @@ def _logger_utc_offset_timeline(
             for piece in timeline]
 
 
-def _get_utc_offset_periods(
-        utc_offsets: Union[MeasurementStation, List[Dict[str, Any]], Dict[str, Any]],
-        logger_serial_numbers: Optional[List[str]] = None, data_end_date: Optional[pd.Timestamp] = None
-        ) -> List[Dict[str, Any]]:
+def _get_utc_offset_periods(utc_offsets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
-    Return the periods of logger offset from UTC given to `convert_timestamps_to_utc()`, validated and sorted by
+    Return the periods of logger offset from UTC given to `_convert_timestamps_to_utc()`, validated and sorted by
     `date_from`.
+
+    :param utc_offsets: The logger offset from UTC over time, as returned by `_get_logger_utc_offsets()`.
+    :type utc_offsets:  list[dict]
+    :return:            The validated periods, sorted by `date_from`.
+    :rtype:             list[dict]
+    :raises TypeError:  If `utc_offsets` is not a list of dicts or an offset is not a number or None.
+    :raises ValueError: If an offset is missing or outside -14 to +14 hours.
     """
-    if isinstance(utc_offsets, MeasurementStation):
-        utc_offsets = get_logger_utc_offsets(utc_offsets, logger_serial_numbers=logger_serial_numbers,
-                                             data_end_date=data_end_date)
-    elif logger_serial_numbers is not None:
-        raise TypeError("'logger_serial_numbers' can only be used when 'utc_offsets' is a bw.MeasurementStation.")
-    elif isinstance(utc_offsets, dict):
-        utc_offsets = [utc_offsets]
     if not isinstance(utc_offsets, list) or not all(isinstance(period, dict) for period in utc_offsets):
-        raise TypeError("'utc_offsets' must be a bw.MeasurementStation or a list of dicts with keys 'date_from', "
-                        "'date_to' and 'offset_from_utc_hrs'.")
+        raise TypeError("'utc_offsets' must be a list of dicts with keys 'date_from', 'date_to' and "
+                        "'offset_from_utc_hrs', got: {}.".format(type(utc_offsets).__name__))
 
     periods = []
     for period in utc_offsets:
@@ -2088,32 +2069,42 @@ def _get_utc_offset_periods(
     return sorted(periods, key=_date_from_sort_key)
 
 
-def convert_timestamps_to_utc(
-        data: Union[pd.DataFrame, pd.Series], utc_offsets: Union[MeasurementStation, List[Dict[str, Any]]],
+def convert_measurement_station_timestamps_to_utc(
+        data: Union[pd.DataFrame, pd.Series], measurement_station: MeasurementStation,
         logger_serial_numbers: Optional[List[str]] = None, inplace: bool = False
         ) -> Union[pd.DataFrame, pd.Series]:
     """
-    Convert the timestamps of logger data from logger time to UTC, using the logger offset from UTC of each period,
-    e.g. `offset_from_utc_hrs` in the logger main configs of a measurement station.
+    Convert the timestamps of the data of a measurement station from logger time to UTC, using the logger offset
+    from UTC (`offset_from_utc_hrs`) in the logger main configs of the measurement station, as defined in the IEA
+    Wind Task 43 WRA Data Model.
 
-    If the measurement station has more than one logger with configs covering the same period, the offset of the
-    logger with the highest priority is used, see `get_logger_utc_offsets()`, with the last timestamp of `data` as
-    the end of any config with no `date_to`. Use `logger_serial_numbers` to choose the loggers and their priority.
+    The logger main configs of each logger (identified by `logger_serial_number`) are sorted by `date_from` (a
+    config with no `date_from` is treated as the earliest). Consecutive configs with the same offset are combined
+    into one period.
+
+    If more than one logger has configs covering the same period, e.g. concurrent loggers or a replaced logger whose
+    configs overlap with the new logger's, the offset of the logger with the highest priority is used for that
+    period. A lower priority logger is used for the periods the higher priority loggers do not cover. The priority
+    is the order of `logger_serial_numbers`. If `logger_serial_numbers` is not given, all the loggers are used,
+    ordered by the total time their configs cover (longest first), then by their earliest `date_from`, and a
+    warning is raised for any period where loggers with different offsets from UTC overlap. For this ordering, a
+    config with no `date_to` is taken to run to the last timestamp of `data`.
 
     The timestamps of each period are shifted by minus that period's offset, e.g. data logged at UTC+01:00 are
     shifted by -1 hour and data logged at UTC-05:00 are shifted by +5 hours. The shift of each timestamp is worked
     out from the original timestamps before any are moved, so data shifted out of one period are never shifted
     again by the next period.
 
-    Each change of logger time must be given as a separate period, including any change between summer time and
-    winter time if the logger clock followed local summer time. Data logged during a change of logger time that is
-    not given as a period will be converted incorrectly, and this can't be detected by this function.
+    Each change of logger time must be given as a separate logger main config, including any change between summer
+    time and winter time if the logger clock followed local summer time. Data logged during a change of logger time
+    that is not in the logger main configs will be converted incorrectly, and this can't be detected by this
+    function.
 
     Periods are treated as [date_from, date_to), i.e. `date_from` inclusive and `date_to` exclusive. A `date_to`
-    given as the last timestamp of the period (inclusive) is also accepted: if a period's `date_to` differs from
-    the next period's `date_from`, the period is taken to end where the next one starts, so any gap between the two
-    periods is converted with the earlier period's offset. If the last period's `date_to` is at or after the last
-    timestamp of the data, the period runs to the end of the data. This is the same as for
+    given as the last timestamp of the period (inclusive) is also accepted: if a config's `date_to` differs from
+    the next config's `date_from`, the config is taken to end where the next one starts, so any gap between the two
+    configs is converted with the earlier config's offset. If the last config's `date_to` is at or after the last
+    timestamp of the data, the config runs to the end of the data. This is the same as for
     `apply_wind_vane_deadband_offset()` and `apply_device_orientation_offset()`.
 
     Where the offset from UTC changes between periods, the converted timestamps either side of the change are
@@ -2126,8 +2117,8 @@ def convert_timestamps_to_utc(
     - Continuous timestamps, e.g. where the logger clock was moved forward by an hour (start of summer time) and
       the hour skipped in logger time is closed by the conversion.
 
-    Timestamps not covered by any period, or in a period with no offset on record, are left unchanged and a warning
-    is raised.
+    Timestamps not covered by any logger main config, or in a config with no offset on record, are left unchanged
+    and a warning is raised.
 
     To then convert the data from UTC to local standard time (i.e. without summer time), shift the full record by
     the local offset from UTC with `offset_timestamps()`, e.g. `bw.offset_timestamps(data_utc, offset='1h')`.
@@ -2135,62 +2126,53 @@ def convert_timestamps_to_utc(
     **Note:** When using `inplace=True`, be careful not to apply this function more than once to the same data, as
     the timestamps will be shifted again.
 
-    :param data:            Timeseries data with timestamps in logger time.
-    :type data:             pd.DataFrame or pd.Series
-    :param utc_offsets:     The logger offset from UTC over time, either a measurement station whose logger main
-                            configs hold the offset (`offset_from_utc_hrs`), or a list of dicts with keys
-                            'date_from', 'date_to' and 'offset_from_utc_hrs' (a number of hours, e.g. 1, -5 or 5.5,
-                            or `None` if not known), as returned by `get_logger_utc_offsets()`. `None` dates are
-                            open ended.
-    :type utc_offsets:      bw.MeasurementStation or list[dict]
-    :param logger_serial_numbers: (Optional) Only when `utc_offsets` is a measurement station. The serial numbers
-                            of the loggers to use, highest priority first. Only these loggers are used. Default is
-                            all the loggers of the station, ordered as described in `get_logger_utc_offsets()`.
-    :type logger_serial_numbers: list[str]
-    :param inplace:         If True, the timestamps of `data` are converted in place. If False, `data` is not
-                            changed and a new object with converted timestamps is returned. To store this, please
-                            ensure it is assigned to a new variable. Default is False.
-    :type inplace:          bool
-    :return:                Data with timestamps in UTC.
-    :rtype:                 pd.DataFrame or pd.Series
-    :raises TypeError:      If `data` is not a pd.DataFrame or pd.Series with a timezone naive pd.DatetimeIndex,
-                            `utc_offsets` is not in one of the formats above, or `logger_serial_numbers` is given
-                            without a measurement station.
-    :raises ValueError:     If `data` has duplicate timestamps, as these can't be assigned to a period (e.g. an hour
-                            recorded twice when the logger clock was moved back; resolve them before converting),
-                            an offset is missing or outside -14 to +14 hours, or a logger serial number is not one of
-                            the station's loggers.
+    :param data:                    Timeseries data of the measurement station with timestamps in logger time.
+    :type data:                     pd.DataFrame or pd.Series
+    :param measurement_station:     A simplified object to represent the IEA Wind Task 43 WRA Data Model, whose
+                                    logger main configs hold the logger offset from UTC (`offset_from_utc_hrs`).
+    :type measurement_station:      bw.MeasurementStation
+    :param logger_serial_numbers:   (Optional) The serial numbers of the loggers to use, highest priority first.
+                                    Only these loggers are used. Default is all the loggers of the station, ordered
+                                    as described above.
+    :type logger_serial_numbers:    list[str] or None
+    :param inplace:                 If True, the timestamps of `data` are converted in place. If False, `data` is not
+                                    changed and a new object with converted timestamps is returned. To store this,
+                                    please ensure it is assigned to a new variable. Default is False.
+    :type inplace:                  bool
+    :return:                        Data with timestamps in UTC.
+    :rtype:                         pd.DataFrame or pd.Series
+    :raises TypeError:              If `data` is not a pd.DataFrame or pd.Series with a timezone naive
+                                    pd.DatetimeIndex, or `measurement_station` is not a `bw.MeasurementStation`.
+    :raises ValueError:             If `data` has duplicate timestamps, as these can't be assigned to a period (e.g.
+                                    an hour recorded twice when the logger clock was moved back; resolve them before
+                                    converting), an offset is outside -14 to +14 hours, or a serial number in
+                                    `logger_serial_numbers` is not one of the station's loggers.
 
     **Example usage**
     ::
         import brightwind as bw
 
         data = bw.load_csv(bw.demo_datasets.demo_data)
+        measurement_station = bw.MeasurementStation(bw.demo_datasets.demo_wra_data_model)
 
-        # Logger clock on UTC+01:00 until the end of summer time at 2016-10-30 02:00 logger time, then on UTC+00:00
-        utc_offsets = [{'date_from': None, 'date_to': '2016-10-30T02:00:00', 'offset_from_utc_hrs': 1},
-                       {'date_from': '2016-10-30T02:00:00', 'date_to': None, 'offset_from_utc_hrs': 0}]
-
-        # Convert timestamps to UTC, and assign to a new variable
-        data_utc = bw.convert_timestamps_to_utc(data, utc_offsets)
+        # Convert timestamps to UTC, and assign to a new variable (the demo station has no offset on record, so a
+        # warning is raised and the timestamps are left unchanged)
+        data_utc = bw.convert_measurement_station_timestamps_to_utc(data, measurement_station)
 
         # Convert timestamps from UTC to local standard time UTC+01:00 for the full record
         data_local = bw.offset_timestamps(data_utc, offset='1h')
 
-        # Use the logger offsets from UTC in the logger main configs of a measurement station (the demo station
-        # has no offset on record, so a warning is raised and the timestamps are left unchanged)
-        measurement_station = bw.MeasurementStation(bw.demo_datasets.demo_wra_data_model)
-        data_utc = bw.convert_timestamps_to_utc(data, measurement_station)
-
         # Use only the logger with serial number '1234567' (in order of priority if more than one is given)
-        data_utc = bw.convert_timestamps_to_utc(data, measurement_station, logger_serial_numbers=['1234567'])
+        data_utc = bw.convert_measurement_station_timestamps_to_utc(data, measurement_station,
+                                                                    logger_serial_numbers=['1234567'])
 
         # Convert timestamps to UTC, applying in place
-        bw.convert_timestamps_to_utc(data, utc_offsets, inplace=True)
+        bw.convert_measurement_station_timestamps_to_utc(data, measurement_station, inplace=True)
 
     """
     if not isinstance(data, (pd.Series, pd.DataFrame)) or not isinstance(data.index, pd.DatetimeIndex):
-        raise TypeError("'data' must be a pd.DataFrame or pd.Series with a pd.DatetimeIndex.")
+        raise TypeError("'data' must be a pd.DataFrame or pd.Series with a pd.DatetimeIndex, got: {}."
+                        .format(type(data).__name__))
     if data.index.tz is not None:
         raise TypeError("'data' already has timezone aware timestamps ({}). Use pandas tz_convert('UTC') instead."
                         .format(data.index.tz))
@@ -2201,8 +2183,32 @@ def convert_timestamps_to_utc(
             "logger clock was moved back (e.g. at the end of summer time) and the repeated hour was recorded twice. "
             "Resolve the duplicate timestamps before converting to UTC.".format(len(duplicates),
                                                                                  _format_timestamps(duplicates)))
-    periods = _get_utc_offset_periods(utc_offsets, logger_serial_numbers,
-                                      data_end_date=data.index.max() if len(data.index) else None)
+    utc_offsets = _get_logger_utc_offsets(measurement_station, logger_serial_numbers=logger_serial_numbers,
+                                          data_end_date=data.index.max() if len(data.index) else None)
+    return _convert_timestamps_to_utc(data, utc_offsets, inplace=inplace)
+
+
+def _convert_timestamps_to_utc(
+        data: Union[pd.DataFrame, pd.Series], utc_offsets: List[Dict[str, Any]], inplace: bool = False
+        ) -> Union[pd.DataFrame, pd.Series]:
+    """
+    Convert the timestamps of logger data from logger time to UTC, using the logger offset from UTC of each period.
+    See `convert_measurement_station_timestamps_to_utc()` for how the periods are applied and what is reported.
+    `data` is assumed to have been validated by `convert_measurement_station_timestamps_to_utc()`.
+
+    :param data:            Timeseries data with timestamps in logger time, with a timezone naive pd.DatetimeIndex
+                            and no duplicate timestamps.
+    :type data:             pd.DataFrame or pd.Series
+    :param utc_offsets:     The logger offset from UTC over time, a list of dicts with keys 'date_from', 'date_to'
+                            and 'offset_from_utc_hrs' (a number of hours, e.g. 1, -5 or 5.5, or `None` if not
+                            known), as returned by `_get_logger_utc_offsets()`. `None` dates are open ended.
+    :type utc_offsets:      list[dict]
+    :param inplace:         If True, the timestamps of `data` are converted in place. Default is False.
+    :type inplace:          bool
+    :return:                Data with timestamps in UTC.
+    :rtype:                 pd.DataFrame or pd.Series
+    """
+    periods = _get_utc_offset_periods(utc_offsets)
 
     data = data if inplace else data.copy(deep=True)
     if data.empty:
@@ -2273,7 +2279,7 @@ def _report_utc_offset_changes(
         ) -> None:
     """
     Report any gap or overlap in the converted timestamps where the logger offset from UTC changes between
-    consecutive periods. See `convert_timestamps_to_utc()`.
+    consecutive periods. See `convert_measurement_station_timestamps_to_utc()`.
 
     :param timestamps:          The original timestamps, in logger time.
     :type timestamps:           pd.DatetimeIndex

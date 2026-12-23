@@ -11,7 +11,9 @@ import json
 import warnings
 
 from brightwind.transform.transform import (
-    _check_vertical_profiler_properties_overlap as check_vertical_profiler_properties_overlap
+    _check_vertical_profiler_properties_overlap as check_vertical_profiler_properties_overlap,
+    _convert_timestamps_to_utc,
+    _get_logger_utc_offsets
     )
 
 
@@ -1251,7 +1253,7 @@ def _station_with_logger_configs(configs):
 
 
 def test_get_logger_utc_offsets():
-    assert bw.get_logger_utc_offsets(STATION) == [
+    assert _get_logger_utc_offsets(STATION) == [
         {'logger_serial_number': '1234567', 'date_from': '2016-01-09T15:30:00', 'date_to': None,
          'offset_from_utc_hrs': None}]
 
@@ -1260,7 +1262,7 @@ def test_get_logger_utc_offsets():
         ('1', '2016-03-01T00:00:00', '2016-05-31T23:50:00', 1),
         ('1', '2016-09-01T00:00:00', '2016-10-01T00:00:00', None), ('1', '2016-10-01T00:00:00', None, 0)])
     # sorted, inclusive date_to made exclusive, consecutive equal offsets merged and the unknown offset kept
-    assert bw.get_logger_utc_offsets(station) == [
+    assert _get_logger_utc_offsets(station) == [
         {'logger_serial_number': '1', 'date_from': '2016-01-01T00:00:00', 'date_to': '2016-03-01T00:00:00',
          'offset_from_utc_hrs': 0.0},
         {'logger_serial_number': '1', 'date_from': '2016-03-01T00:00:00', 'date_to': '2016-09-01T00:00:00',
@@ -1271,13 +1273,13 @@ def test_get_logger_utc_offsets():
          'offset_from_utc_hrs': 0.0}]
 
     # a logger main config repeated for each lidar config is not repeated in the periods
-    lidar_periods = bw.get_logger_utc_offsets(STATION_LIDAR)
+    lidar_periods = _get_logger_utc_offsets(STATION_LIDAR)
     assert len(lidar_periods) == len({(period['date_from'], period['date_to']) for period in lidar_periods})
 
     with pytest.raises(TypeError):
-        bw.get_logger_utc_offsets(STATION.data_model)
+        _get_logger_utc_offsets(STATION.data_model)
     with pytest.raises(ValueError, match='not found in the logger main configs'):
-        bw.get_logger_utc_offsets(STATION, logger_serial_numbers=['999'])
+        _get_logger_utc_offsets(STATION, logger_serial_numbers=['999'])
 
 
 def test_get_logger_utc_offsets_overlapping_loggers():
@@ -1288,14 +1290,14 @@ def test_get_logger_utc_offsets_overlapping_loggers():
     # ending in June, B (no date_to) covers four months
     with pytest.warns(UserWarning, match='from 2024-02-01 00:00:00 to 2024-03-01 00:00:00 \\(exclusive\\): logger B '
                                          'at UTC\\+00:00, logger A at UTC\\+01:00; logger B used'):
-        periods = bw.get_logger_utc_offsets(station, data_end_date='2024-06-01T00:00:00')
+        periods = _get_logger_utc_offsets(station, data_end_date='2024-06-01T00:00:00')
     assert periods == [
         {'logger_serial_number': 'A', 'date_from': '2024-01-01T00:00:00', 'date_to': '2024-02-01T00:00:00',
          'offset_from_utc_hrs': 1.0},
         {'logger_serial_number': 'B', 'date_from': '2024-02-01T00:00:00', 'date_to': None, 'offset_from_utc_hrs': 0.0}]
     # with no data_end_date, B covers up to the present time
     with pytest.warns(UserWarning, match='logger B used'):
-        assert bw.get_logger_utc_offsets(station) == periods
+        assert _get_logger_utc_offsets(station) == periods
 
     # with the data ending on 2024-02-10, B covers nine days, so A is used
     periods_a_first = [
@@ -1303,44 +1305,40 @@ def test_get_logger_utc_offsets_overlapping_loggers():
          'offset_from_utc_hrs': 1.0},
         {'logger_serial_number': 'B', 'date_from': '2024-03-01T00:00:00', 'date_to': None, 'offset_from_utc_hrs': 0.0}]
     with pytest.warns(UserWarning, match='logger A used'):
-        assert bw.get_logger_utc_offsets(station, data_end_date=pd.Timestamp('2024-02-10')) == periods_a_first
+        assert _get_logger_utc_offsets(station, data_end_date=pd.Timestamp('2024-02-10')) == periods_a_first
 
-    # convert_timestamps_to_utc uses the last timestamp of the data as data_end_date
+    # convert_measurement_station_timestamps_to_utc uses the last timestamp of the data as data_end_date
     data = _utc_test_data('2024-02-09 22:00', '2024-02-10 00:00')
     with pytest.warns(UserWarning, match='logger A used'):
-        data_utc = bw.convert_timestamps_to_utc(data, station)
+        data_utc = bw.convert_measurement_station_timestamps_to_utc(data, station)
     assert data_utc.index[0] == pd.Timestamp('2024-02-09 21:00')
 
     # in the order of priority given, with no warning
     with warnings.catch_warnings():
         warnings.simplefilter('error')
-        assert bw.get_logger_utc_offsets(station, logger_serial_numbers=['B', 'A']) == [
+        assert _get_logger_utc_offsets(station, logger_serial_numbers=['B', 'A']) == [
             {'logger_serial_number': 'A', 'date_from': '2024-01-01T00:00:00', 'date_to': '2024-02-01T00:00:00',
              'offset_from_utc_hrs': 1.0},
             {'logger_serial_number': 'B', 'date_from': '2024-02-01T00:00:00', 'date_to': None,
              'offset_from_utc_hrs': 0.0}]
         # only the loggers given are used
-        assert bw.get_logger_utc_offsets(station, logger_serial_numbers=['B']) == [
+        assert _get_logger_utc_offsets(station, logger_serial_numbers=['B']) == [
             {'logger_serial_number': 'B', 'date_from': '2024-02-01T00:00:00', 'date_to': None,
              'offset_from_utc_hrs': 0.0}]
 
     # converting with the priority given, logger A's data to 2024-02-01 00:00 then logger B's
     data = _utc_test_data('2024-01-31 22:00', '2024-02-01 02:00')
     with pytest.warns(UserWarning, match='gap of 1 hours') as record:
-        data_utc = bw.convert_timestamps_to_utc(data, station, logger_serial_numbers=['B', 'A'])
+        data_utc = bw.convert_measurement_station_timestamps_to_utc(data, station, logger_serial_numbers=['B', 'A'])
     assert not any('Loggers with different offsets' in str(warning.message) for warning in record)
     assert list(data_utc['Spd80mN']) == [0, 1, 2, 3, 4]
     assert data_utc.index[0] == pd.Timestamp('2024-01-31 21:00')
     assert data_utc.index[2] == pd.Timestamp('2024-02-01 00:00')
 
-    with pytest.raises(TypeError, match='only be used when'):
-        bw.convert_timestamps_to_utc(data, [{'date_from': None, 'date_to': None, 'offset_from_utc_hrs': 1}],
-                                     logger_serial_numbers=['A'])
-
 
 def test_convert_timestamps_to_utc_single_offset():
     data = _utc_test_data()
-    data_utc = bw.convert_timestamps_to_utc(data, [{'date_from': None, 'date_to': None, 'offset_from_utc_hrs': 2}])
+    data_utc = _convert_timestamps_to_utc(data, [{'date_from': None, 'date_to': None, 'offset_from_utc_hrs': 2}])
     assert (data_utc.index == data.index - pd.Timedelta(hours=2)).all()
     assert (data_utc['Spd80mN'].values == data['Spd80mN'].values).all()
     assert data_utc.index.name == 'Timestamp'
@@ -1356,7 +1354,7 @@ def test_convert_timestamps_to_utc_negative_offsets_not_shifted_twice():
                    {'date_from': '2024-03-10T03:00:00', 'date_to': None, 'offset_from_utc_hrs': -4}]
     with warnings.catch_warnings():
         warnings.simplefilter('error')
-        data_utc = bw.convert_timestamps_to_utc(data, utc_offsets)
+        data_utc = _convert_timestamps_to_utc(data, utc_offsets)
     assert list(data_utc.index) == list(pd.date_range('2024-03-10 05:00', '2024-03-10 09:00', freq='1h'))
     assert list(data_utc['Spd80mN']) == [0, 1, 3, 4, 5]
 
@@ -1368,7 +1366,7 @@ def test_convert_timestamps_to_utc_end_of_summer_time_gap():
                    {'date_from': '2024-10-27T02:00:00', 'date_to': None, 'offset_from_utc_hrs': 0}]
     with pytest.warns(UserWarning, match='gap of 1 hours in the converted timestamps from 2024-10-27 01:00:00 to '
                                          '2024-10-27 02:00:00'):
-        data_utc = bw.convert_timestamps_to_utc(data, utc_offsets)
+        data_utc = _convert_timestamps_to_utc(data, utc_offsets)
     assert list(data_utc.index) == [pd.Timestamp(t) for t in ['2024-10-26 23:00', '2024-10-27 00:00',
                                                               '2024-10-27 02:00', '2024-10-27 03:00',
                                                               '2024-10-27 04:00']]
@@ -1380,7 +1378,7 @@ def test_convert_timestamps_to_utc_inclusive_date_to():
     utc_offsets = [{'date_from': '2024-01-01T00:00:00', 'date_to': '2024-01-01T02:00:00', 'offset_from_utc_hrs': 9},
                    {'date_from': '2024-01-01T03:00:00', 'date_to': '2024-01-01T05:00:00', 'offset_from_utc_hrs': 10}]
     with pytest.warns(UserWarning) as record:
-        data_utc = bw.convert_timestamps_to_utc(data, utc_offsets)
+        data_utc = _convert_timestamps_to_utc(data, utc_offsets)
     assert not any('not covered' in str(warning.message) for warning in record)
     # 02:00, the last timestamp of the first period, is shifted by -9 hours, and 05:00, the last timestamp of the
     # data, by -10 hours. 03:00 at UTC+10:00 lands on 17:00, the same as 02:00 at UTC+09:00, and is removed.
@@ -1395,7 +1393,7 @@ def test_convert_timestamps_to_utc_overlap_removes_duplicates():
     utc_offsets = [{'date_from': None, 'date_to': '2024-01-01T03:00:00', 'offset_from_utc_hrs': 0},
                    {'date_from': '2024-01-01T03:00:00', 'date_to': None, 'offset_from_utc_hrs': 2}]
     with pytest.warns(UserWarning) as record:
-        data_utc = bw.convert_timestamps_to_utc(data, utc_offsets)
+        data_utc = _convert_timestamps_to_utc(data, utc_offsets)
     messages = [str(warning.message) for warning in record]
     assert any('overlap from 2024-01-01 01:00:00 to 2024-01-01 02:00:00 (inclusive, UTC)' in m for m in messages)
     assert any('2 duplicate timestamp(s)' in m and '2024-01-01 01:00:00, 2024-01-01 02:00:00' in m
@@ -1408,7 +1406,7 @@ def test_convert_timestamps_to_utc_unknown_offset_and_not_covered():
     utc_offsets = [{'date_from': '2024-01-01T01:00:00', 'date_to': '2024-01-01T03:00:00', 'offset_from_utc_hrs': None},
                    {'date_from': '2024-01-01T03:00:00', 'date_to': '2024-01-01T04:00:00', 'offset_from_utc_hrs': 0.5}]
     with pytest.warns(UserWarning) as record:
-        data_utc = bw.convert_timestamps_to_utc(data, utc_offsets)
+        data_utc = _convert_timestamps_to_utc(data, utc_offsets)
     messages = [str(warning.message) for warning in record]
     assert any('No logger offset from UTC is on record from 2024-01-01T01:00:00 to 2024-01-01T03:00:00 (exclusive)'
                in m for m in messages)
@@ -1419,33 +1417,59 @@ def test_convert_timestamps_to_utc_unknown_offset_and_not_covered():
                                                               '2024-01-01 04:00', '2024-01-01 05:00']]
 
 
-def test_convert_timestamps_to_utc_series_inplace_and_measurement_station():
+def test_convert_timestamps_to_utc_series_inplace():
     series = _utc_test_data()['Spd80mN']
-    result = bw.convert_timestamps_to_utc(series, [{'date_from': None, 'date_to': None, 'offset_from_utc_hrs': 5.5}],
-                                          inplace=True)
+    result = _convert_timestamps_to_utc(series, [{'date_from': None, 'date_to': None, 'offset_from_utc_hrs': 5.5}],
+                                        inplace=True)
     assert result is series
     assert series.index[0] == pd.Timestamp('2023-12-31 18:30')
 
+
+def test_convert_measurement_station_timestamps_to_utc():
+    station = _station_with_logger_configs([('A', '2024-01-01T00:00:00', None, 2)])
+    data = _utc_test_data()
+    data_utc = bw.convert_measurement_station_timestamps_to_utc(data, station)
+    assert (data_utc.index == data.index - pd.Timedelta(hours=2)).all()
+    assert data_utc.index.name == 'Timestamp'
+    # input not changed
+    assert data.index[0] == pd.Timestamp('2024-01-01 00:00')
+
+    # Series and inplace
+    series = _utc_test_data()['Spd80mN']
+    result = bw.convert_measurement_station_timestamps_to_utc(series, station, inplace=True)
+    assert result is series
+    assert series.index[0] == pd.Timestamp('2023-12-31 22:00')
+
     # the demo measurement station has no offset from UTC on record
     with pytest.warns(UserWarning, match='No logger offset from UTC is on record'):
-        data_utc = bw.convert_timestamps_to_utc(DATA_CLND.head(5), STATION)
+        data_utc = bw.convert_measurement_station_timestamps_to_utc(DATA_CLND.head(5), STATION)
     assert (data_utc.index == DATA_CLND.head(5).index).all()
 
 
-def test_convert_timestamps_to_utc_invalid_inputs():
+def test_convert_measurement_station_timestamps_to_utc_invalid_inputs():
     data = _utc_test_data()
-    utc_offsets = [{'date_from': None, 'date_to': None, 'offset_from_utc_hrs': 1}]
     with pytest.raises(TypeError):
-        bw.convert_timestamps_to_utc(data.reset_index(), utc_offsets)
+        bw.convert_measurement_station_timestamps_to_utc(data.reset_index(), STATION)
     with pytest.raises(TypeError):
-        bw.convert_timestamps_to_utc(data.tz_localize('UTC'), utc_offsets)
+        bw.convert_measurement_station_timestamps_to_utc(data.tz_localize('UTC'), STATION)
     with pytest.raises(ValueError, match='duplicate timestamp'):
-        bw.convert_timestamps_to_utc(pd.concat([data, data.head(1)]), utc_offsets)
-    with pytest.raises(TypeError):
-        bw.convert_timestamps_to_utc(data, 'UTC+1')
-    with pytest.raises(TypeError):
-        bw.convert_timestamps_to_utc(data, [{'date_from': None, 'date_to': None, 'offset_from_utc_hrs': '1'}])
-    with pytest.raises(ValueError):
-        bw.convert_timestamps_to_utc(data, [{'date_from': None, 'date_to': None}])
+        bw.convert_measurement_station_timestamps_to_utc(pd.concat([data, data.head(1)]), STATION)
+    with pytest.raises(TypeError, match='must be a bw.MeasurementStation'):
+        bw.convert_measurement_station_timestamps_to_utc(data, STATION.data_model)
+    with pytest.raises(ValueError, match='not found in the logger main configs'):
+        bw.convert_measurement_station_timestamps_to_utc(data, STATION, logger_serial_numbers=['999'])
     with pytest.raises(ValueError, match='outside the valid range'):
-        bw.convert_timestamps_to_utc(data, [{'date_from': None, 'date_to': None, 'offset_from_utc_hrs': 15}])
+        bw.convert_measurement_station_timestamps_to_utc(
+            data, _station_with_logger_configs([('A', '2024-01-01T00:00:00', None, 15)]))
+
+
+def test_convert_timestamps_to_utc_invalid_utc_offsets():
+    data = _utc_test_data()
+    with pytest.raises(TypeError):
+        _convert_timestamps_to_utc(data, 'UTC+1')
+    with pytest.raises(TypeError):
+        _convert_timestamps_to_utc(data, [{'date_from': None, 'date_to': None, 'offset_from_utc_hrs': '1'}])
+    with pytest.raises(ValueError):
+        _convert_timestamps_to_utc(data, [{'date_from': None, 'date_to': None}])
+    with pytest.raises(ValueError, match='outside the valid range'):
+        _convert_timestamps_to_utc(data, [{'date_from': None, 'date_to': None, 'offset_from_utc_hrs': 15}])
