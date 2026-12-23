@@ -17,7 +17,7 @@ XX-Xxx-2026
 1. 
 
 ### Bug Fixes
-1. 
+1. Fixed `maximise_data=True` having no effect in `Shear.TimeSeries`. Shear is now calculated for every timestamp with valid wind speeds at two or more different heights, including where the heights are never all valid at the same time (set `plot=False` for this until [#341](https://github.com/brightwind-dev/brightwind/issues/341) is fixed). The new `heights_used` table shows how many of those timestamps included each height. ([#494](https://github.com/brightwind-dev/brightwind/issues/494))
 
 ### Deprecated
 1. 
