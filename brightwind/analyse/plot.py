@@ -2463,10 +2463,13 @@ def plot_shear_time_series_dist(data, bin_width=0.05, x_label=None, wtg_spec_inn
                                 display_percentiles=(0.1, 99.9)):
     """
     Plot the frequency distribution of the shear values calculated for each timestamp, as used by
-    `Shear.TimeSeries`. Bins are centred on multiples of `bin_width`. If `wtg_spec_inner_range` is given, bins whose
-    centre lies within it are shown in a darker colour and a legend is added, giving the percentage of all values
-    within and outside the range (counting the values themselves, not the bins). Only bins between the
-    `display_percentiles` of the data are shown, but the frequency of each bin is a percentage of all values.
+    `Shear.TimeSeries`. Bins start at multiples of `bin_width`, e.g. 0 to 0.05, 0.05 to 0.1, etc. If
+    `wtg_spec_inner_range` is given, the bars are shaded in a darker colour within the range and a legend gives the
+    percentage of all values within and outside the range. If a limit of the range falls inside a bin, the bar is
+    split at the limit into two bars, each with the frequency of the values on its side of the limit, darker within
+    the range. The narrower split bars are lower than their neighbours as they cover less of the bin. The darker bars
+    always add up to the 'within' percentage in the legend. Only bins between the `display_percentiles` of the data
+    are shown, but the frequency of each bin is a percentage of all values.
 
     :param data:        Shear value for each timestamp, e.g. alpha or log10 of the roughness coefficient.
     :type data:         numpy.ndarray or pandas.Series
@@ -2510,22 +2513,46 @@ def plot_shear_time_series_dist(data, bin_width=0.05, x_label=None, wtg_spec_inn
     data = np.asarray(data, dtype=float)
     data = data[np.isfinite(data)]
     lower, upper = np.percentile(data, display_percentiles)
-    first_bin = np.floor(lower / bin_width + 0.5)
-    last_bin = np.floor(upper / bin_width + 0.5)
-    bin_centres = np.arange(first_bin, last_bin + 1) * bin_width
-    counts, _ = np.histogram(data, bins=np.append(bin_centres - bin_width / 2, bin_centres[-1] + bin_width / 2))
-    freq = counts / len(data) * 100
+    # bin index of each value, where bin i covers i * bin_width to (i + 1) * bin_width. Rounding first stops values on
+    # a bin edge, e.g. 0.3, falling into the bin below because of floating point error
+    data_bins = np.floor(np.round(data / bin_width, 9)).astype(int)
+    first_bin = int(np.floor(np.round(lower / bin_width, 9)))
+    last_bin = int(np.floor(np.round(upper / bin_width, 9)))
+    shown = (data_bins >= first_bin) & (data_bins <= last_bin)
+    bin_centres = (np.arange(first_bin, last_bin + 1) + 0.5) * bin_width
 
-    inner = np.zeros(len(bin_centres), dtype=bool)
-    if wtg_spec_inner_range is not None:
-        inner = (bin_centres >= min(wtg_spec_inner_range) - 1e-9 * bin_width) & \
-                (bin_centres <= max(wtg_spec_inner_range) + 1e-9 * bin_width)
+    n_bins = last_bin - first_bin + 1
+    freq = np.bincount(data_bins[shown] - first_bin, minlength=n_bins) / len(data) * 100
 
-    colors = np.where(inner, COLOR_PALETTE.primary_35, COLOR_PALETTE.primary)
     fig, ax = plt.subplots(figsize=(15, 8))
-    ax.bar(bin_centres, freq, width=0.8 * bin_width, color=list(colors), zorder=2)
-    if wtg_spec_inner_range is not None:
-        within = np.mean((data >= min(wtg_spec_inner_range)) & (data <= max(wtg_spec_inner_range))) * 100
+    bar_width = 0.8 * bin_width
+    bar_starts = bin_centres - bar_width / 2
+    if wtg_spec_inner_range is None:
+        ax.bar(bar_starts, freq, width=bar_width, align='edge', color=COLOR_PALETTE.primary, zorder=2)
+    else:
+        lower_limit, upper_limit = min(wtg_spec_inner_range), max(wtg_spec_inner_range)
+        below, above = data < lower_limit, data > upper_limit
+        inner = ~below & ~above
+
+        def _bin_freq(mask):
+            return np.bincount(data_bins[shown & mask] - first_bin, minlength=n_bins) / len(data) * 100
+
+        # split each bar at the limits of the range into bars with the frequency of the values on each side
+        inner_bars, outer_bars = [], []
+        for start, freq_below, freq_inner, freq_above in zip(bar_starts, _bin_freq(below), _bin_freq(inner),
+                                                              _bin_freq(above)):
+            end = start + bar_width
+            split_lower, split_upper = np.clip([lower_limit, upper_limit], start, end)
+            for part_start, part_end, part_freq, bars in [(start, split_lower, freq_below, outer_bars),
+                                                          (split_lower, split_upper, freq_inner, inner_bars),
+                                                          (split_upper, end, freq_above, outer_bars)]:
+                if part_end > part_start and part_freq > 0:
+                    bars.append((part_start, part_end - part_start, part_freq))
+        for bars, color in [(inner_bars, COLOR_PALETTE.primary_35), (outer_bars, COLOR_PALETTE.primary)]:
+            if bars:
+                starts, widths, heights = zip(*bars)
+                ax.bar(starts, heights, width=widths, align='edge', color=color, zorder=2)
+        within = inner.mean() * 100
         ax.legend(handles=[
             Patch(color=COLOR_PALETTE.primary_35,
                   label='Within WTG specification inner range ({:.1f}%)'.format(within)),
@@ -2535,14 +2562,15 @@ def plot_shear_time_series_dist(data, bin_width=0.05, x_label=None, wtg_spec_inn
     ax.set_xlabel(x_label)
     ax.set_ylabel('Frequency [%]')
     ax.yaxis.set_major_formatter(PercentFormatter(decimals=1))
-    tick_step = bin_width * max(1, int(np.ceil(len(bin_centres) / 40)))
+    # ticks on the bin edges
+    tick_step = bin_width * max(1, int(np.ceil(n_bins / 40)))
     ax.xaxis.set_major_locator(mpl.ticker.MultipleLocator(tick_step))
     if log_scale:
         ax.xaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda x, pos: r'$10^{{{:.0f}}}$'.format(x)))
     else:
         ax.xaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda x, pos: '{:.2f}'.format(x)))
     ax.tick_params(axis='x', rotation=90)
-    ax.set_xlim(bin_centres[0] - bin_width, bin_centres[-1] + bin_width)
+    ax.set_xlim(first_bin * bin_width - bin_width / 2, (last_bin + 1) * bin_width + bin_width / 2)
     ax.set_ylim(0, freq.max() * 1.1)
     ax.grid(True, axis='y', zorder=0)
     ax.set_axisbelow(True)

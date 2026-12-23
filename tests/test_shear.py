@@ -436,20 +436,46 @@ def test_time_series_plots():
         median_timestamp.strftime('%Y-%m-%d %H:%M'))
 
     # distribution plot in % of all timestamps, inner range in a darker colour
-    dist_ax = shear_ts.plot_dist.axes[0]
-    bars = dist_ax.patches
-    bar_centres = np.array([bar.get_x() + bar.get_width() / 2 for bar in bars])
-    bar_heights = np.array([bar.get_height() for bar in bars])
+    # bins start at multiples of 0.05, with bars shaded darker within the inner range
+    def _dist_bars(fig):
+        bars = fig.axes[0].patches
+        dark = bw.analyse.plot.COLOR_PALETTE.primary_35
+        is_dark = np.array([mpl_colors.same_color(bar.get_facecolor(), dark) for bar in bars])
+        starts = np.array([bar.get_x() for bar in bars])
+        ends = np.array([bar.get_x() + bar.get_width() for bar in bars])
+        heights = np.array([bar.get_height() for bar in bars])
+        order = np.argsort(starts)
+        return starts[order], ends[order], heights[order], is_dark[order]
+
+    starts, ends, bar_heights, is_dark = _dist_bars(shear_ts.plot_dist)
+    bar_centres = (starts + ends) / 2
+    # the inner range limits are on bin edges, so no bar is split
     np.testing.assert_allclose(np.diff(bar_centres), 0.05)
-    in_bin = (alpha >= -0.025) & (alpha < 0.025)
-    assert bar_heights[np.isclose(bar_centres, 0)][0] == pytest.approx(in_bin.mean() * 100)
+    np.testing.assert_allclose(ends - starts, 0.04)
+    in_bin = (alpha >= 0) & (alpha < 0.05)
+    assert bar_heights[np.isclose(bar_centres, 0.025)][0] == pytest.approx(in_bin.mean() * 100)
     assert bar_heights.sum() == pytest.approx(100, abs=0.2)
-    inner = (bar_centres > -0.01) & (bar_centres < 0.31)
-    dark = bw.analyse.plot.COLOR_PALETTE.primary_35
-    assert all(mpl_colors.same_color(bar.get_facecolor(), dark) == is_inner for bar, is_inner in zip(bars, inner))
-    assert [text.get_text() for text in dist_ax.get_legend().get_texts()] == [
-        'Within WTG specification inner range ({:.1f}%)'.format(alpha.between(0, 0.3).mean() * 100),
-        'Outside WTG specification inner range ({:.1f}%)'.format(100 - alpha.between(0, 0.3).mean() * 100)]
+    np.testing.assert_array_equal(is_dark, (bar_centres > 0) & (bar_centres < 0.3))
+    within = alpha.between(0, 0.3).mean() * 100
+    assert bar_heights[is_dark].sum() == pytest.approx(within, abs=0.01)
+    assert [text.get_text() for text in shear_ts.plot_dist.axes[0].get_legend().get_texts()] == [
+        'Within WTG specification inner range ({:.1f}%)'.format(within),
+        'Outside WTG specification inner range ({:.1f}%)'.format(100 - within)]
+    # limits inside a bin split the bar at the limit into two bars, each with the frequency of the values on its side
+    split_fig = bw.analyse.plot.plot_shear_time_series_dist(alpha, wtg_spec_inner_range=(0.12, 0.28))
+    starts, ends, bar_heights, is_dark = _dist_bars(split_fig)
+    lower_parts = (starts >= 0.1) & (ends <= 0.15)
+    np.testing.assert_allclose(starts[lower_parts], [0.105, 0.12])
+    np.testing.assert_allclose(ends[lower_parts], [0.12, 0.145])
+    np.testing.assert_array_equal(is_dark[lower_parts], [False, True])
+    np.testing.assert_allclose(bar_heights[lower_parts], [((alpha >= 0.1) & (alpha < 0.12)).mean() * 100,
+                                                          ((alpha >= 0.12) & (alpha < 0.15)).mean() * 100])
+    upper_parts = (starts >= 0.25) & (ends <= 0.3)
+    np.testing.assert_allclose(starts[upper_parts], [0.255, 0.28])
+    np.testing.assert_array_equal(is_dark[upper_parts], [True, False])
+    assert bar_heights[is_dark].sum() == pytest.approx(alpha.between(0.12, 0.28).mean() * 100, abs=0.01)
+    assert split_fig.axes[0].get_legend().get_texts()[0].get_text() == \
+        'Within WTG specification inner range ({:.1f}%)'.format(alpha.between(0.12, 0.28).mean() * 100)
 
     # reference height and log law
     shear_ts_log = bw.Shear.TimeSeries(anemometers, heights, calc_method='log_law', plot_reference_height=60)
