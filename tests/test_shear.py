@@ -336,44 +336,28 @@ def test_time_series_apply():
     assert scaled['2016-06-01':'2016-12-31'].notna().any()
 
 
-def test_time_series_apply_fill_with(capsys):
+def test_time_series_apply_no_shear_warning():
     anemometers = DATA[['Spd80mN', 'Spd60mN', 'Spd40mN']]
     heights = [80, 60, 40]
     wspd = DATA['Spd40mS']
-    # shear only calculated for part of the data, so timestamps outside it have no time series shear
+    # shear only calculated for part of the data, so timestamps outside it have no timeseries shear
     for calc_method in ['power_law', 'log_law']:
         shear_by_ts = bw.Shear.TimeSeries(anemometers['2016-06-01':'2016-12-31'], heights, calc_method=calc_method,
                                           plot=False)
-        capsys.readouterr()
-        unfilled = shear_by_ts.apply(wspd, 40, 80)
-        printed = capsys.readouterr().out
-        no_shear = unfilled.isna() & wspd.notna()
+        with pytest.warns(UserWarning, match="have no valid timeseries shear") as record:
+            scaled = shear_by_ts.apply(wspd, 40, 80)
+        no_shear = scaled.isna() & wspd.notna()
         assert no_shear.sum() > 0
-        assert printed == (f"Warning: {no_shear.sum()} of {wspd.notna().sum()} timestamps of 'Spd40mS_scaled_to_80m' wind speed "
-                           f"({100 * no_shear.sum() / wspd.notna().sum():.1f}%) have no valid time series shear and "
-                           f"are NaN in the output. Use 'fill_with' to scale these using a Shear.Average or "
-                           f"Shear.TimeOfDay object.\n")
-        for fill_obj in [bw.Shear.Average(anemometers, heights, calc_method=calc_method),
-                         bw.Shear.TimeOfDay(anemometers, heights, calc_method=calc_method)]:
-            filled = shear_by_ts.apply(wspd, 40, 80, fill_with=fill_obj)
-            # no message when the timestamps are filled
-            assert 'fill_with' not in capsys.readouterr().out
-            assert filled.index.equals(wspd.index)
-            assert filled.name == 'Spd40mS_scaled_to_80m'
-            # time series shear is used where it is valid and the fill_with shear everywhere else
-            pd.testing.assert_series_equal(filled[~no_shear], unfilled[~no_shear])
-            pd.testing.assert_series_equal(filled[no_shear], fill_obj.apply(wspd, 40, 80)[no_shear])
-            assert filled[wspd.isna()].isna().all()
-            assert filled[wspd.notna()].notna().all()
-            # input out of time order gives the same result, sorted by time
-            pd.testing.assert_series_equal(
-                shear_by_ts.apply(wspd.sample(frac=1, random_state=0), 40, 80, fill_with=fill_obj), filled)
-
-    # fill_with must be an Average or TimeOfDay object
-    for fill_obj in [shear_by_ts, 0.2]:
-        with pytest.raises(TypeError) as except_info:
-            shear_by_ts.apply(wspd, 40, 80, fill_with=fill_obj)
-        assert str(except_info.value) == "'fill_with' must be a Shear.Average or Shear.TimeOfDay object."
+        message = [str(w.message) for w in record if 'no valid timeseries shear' in str(w.message)]
+        assert message == [f"{no_shear.sum()} of {wspd.notna().sum()} timestamps of 'Spd40mS_scaled_to_80m' wind "
+                           f"speed ({100 * no_shear.sum() / wspd.notna().sum():.1f}%) have no valid timeseries shear "
+                           f"and are NaN in the output."]
+        # the NaN timestamps can be filled by chaining another shear method
+        average = bw.Shear.Average(anemometers, heights, calc_method=calc_method)
+        filled = scaled.fillna(average.apply(wspd, 40, 80))
+        pd.testing.assert_series_equal(filled[~no_shear], scaled[~no_shear])
+        pd.testing.assert_series_equal(filled[no_shear], average.apply(wspd, 40, 80)[no_shear])
+        assert filled[wspd.notna()].notna().all()
 
 
 def test_apply_same_height():
