@@ -2657,7 +2657,11 @@ def apply_cleaning_rules(data, cleaning_rules_file_or_list, inplace=False, repla
                             for column_name in _get_columns_to_clean(clean_out['assembled_column_name'],
                                                                      data.columns, column_match)]
 
-        mask = _evaluate_condition(data, rule['conditions'])
+        try:
+            mask = _evaluate_condition(data, rule['conditions'])
+        except KeyError:
+            # The data is a subset that does not contain a column the condition needs, so the rule cannot apply to it.
+            continue
         mask &= _build_date_range_mask(data, rule.get('date_from'), rule.get('date_to'))
         if 'time_range_conditions' in rule:
             mask &= _evaluate_time_range_condition(data, rule['time_range_conditions'])

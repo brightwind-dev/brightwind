@@ -239,6 +239,14 @@ def test_apply_cleaning_rules():
     assert (data[data_original["T2m"] > 5][date_from:date_to]["Spd80mS"] == "-").all()
 
 
+def test_apply_cleaning_rules_to_subset_of_data():
+    # The demo rules reference columns that are not in this subset, so no rule can apply to it.
+    data = bw.load_csv(bw.demo_datasets.demo_data)
+    subset = data[['Spd60mN']]
+    cleaned = bw.apply_cleaning_rules(subset, bw.demo_datasets.demo_cleaning_rules)
+    assert cleaned.equals(subset)
+
+
 def _synthetic_cleaning_df():
     """Deterministic synthetic DataFrame for nested-condition / time-range tests."""
     index = pd.date_range('2016-01-01', '2016-03-31 23:50', freq='10min')
