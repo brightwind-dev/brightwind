@@ -1974,9 +1974,9 @@ def plot_shear_by_sector(scale_variable, wind_rose_data, calc_method='power_law'
     ax.set_theta_direction(-1)
     bin_edges = pd.Series([], dtype='float64')
     for i in range(sectors):
-        bin_edges[i] = float(re.findall(r"[-+]?\d*\.\d+|\d+", wind_rose_data.index[i])[0])
+        bin_edges[i] = float(re.findall(r"[-+]?\d*\.\d+|\d+", scale_variable.index[i])[0])
         if i == sectors - 1:
-            bin_edges[i + 1] = abs(float(re.findall(r"[-+]?\d*\.\d+|\d+", wind_rose_data.index[i])[1]))
+            bin_edges[i + 1] = abs(float(re.findall(r"[-+]?\d*\.\d+|\d+", scale_variable.index[i])[1]))
     label = ''
     if calc_method == 'power_law':
         label = 'Mean_Shear'
