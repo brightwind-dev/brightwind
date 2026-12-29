@@ -381,3 +381,13 @@ def test_scale():
     bw.Shear.scale(DATA['Spd40mN'], 40, 60, alpha=.2)
     bw.Shear.scale(DATA['Spd40mN'], 40, 60, calc_method='log_law', roughness=.03)
     assert True
+
+
+def test_by_sector_direction_bin_labels():
+    anemometers = DATA[['Spd80mN', 'Spd60mN', 'Spd40mN']]
+    heights = [80, 60, 40]
+    directions = DATA['Dir78mS']
+    direction_bin_labels = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
+    shear_by_sector = bw.Shear.BySector(anemometers, heights, directions, sectors=8,
+                                        direction_bin_labels=direction_bin_labels)
+    assert shear_by_sector.plot is not None
